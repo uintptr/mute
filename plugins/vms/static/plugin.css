@@ -1,0 +1,134 @@
+/* mute's VMs plugin. Colours come from mute's own variables (static/app.css). */
+.vms { --ok: var(--done); --mid: var(--needs); --high: #FF9F43; --max: var(--bad); }
+
+/* graphs */
+.spark { display: inline-flex; align-items: center; gap: 6px; vertical-align: middle; color: var(--ok); }
+.spark svg { display: block; flex: none; overflow: visible; }
+.spark .l { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.spark .a { fill: currentColor; opacity: .16; stroke: none; }
+.spark .v { font: 11.5px var(--mono); color: var(--soft); min-width: 3.2em; text-align: right; }
+.spark.mid { color: var(--mid); } .spark.high { color: var(--high); } .spark.max { color: var(--max); }
+.spark.mid .v { color: var(--mid); } .spark.high .v { color: var(--high); } .spark.max .v { color: var(--max); }
+.spark.none { color: var(--line2); }
+.spark.big { display: grid; grid-template-columns: auto auto; column-gap: 8px; row-gap: 2px; align-items: end; }
+.spark.big svg { background: repeating-linear-gradient(to right, transparent 0 calc(25% - 1px), var(--line) calc(25% - 1px) 25%); border-bottom: 1px solid var(--line2); }
+.spark.big .v { font-size: 14px; }
+.spark.big .axis { grid-column: 1; display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted); }
+
+.vflag { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; border-radius: 50%; background: var(--needs-bg); color: var(--needs); font-size: 10.5px; font-weight: 700; }
+
+/* banners */
+.vbanner { border-radius: 7px; padding: 8px 12px; margin: 0 0 10px; border: 1px solid; font-size: 13px; overflow-wrap: anywhere; }
+.vbanner.small { font-size: 12px; padding: 6px 10px; }
+.vbanner.bad { background: var(--bad-bg); border-color: #6B2A26; color: var(--bad); }
+.vbanner.warn { background: var(--needs-bg); border-color: var(--needs-edge); color: var(--needs); }
+.vbanner.info { background: var(--work-bg); border-color: #24436B; color: var(--work); }
+
+/* the page */
+.vms .pagehead { align-items: baseline; }
+.vtiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 4px 0 18px; }
+.vtile { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vtile > span { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.vtile b { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vtile b small { font-size: 13px; color: var(--muted); font-weight: 400; }
+.vtile > small { color: var(--muted); font-size: 12px; }
+.vmacs { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 15px !important; padding: 4px 0 2px; }
+.vmac { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+
+.vwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); container-type: inline-size; }
+.vtable { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
+.vtable th, .vtable td { padding: 0 9px; text-align: left; }
+/* Too wide for the screen, the table scrolls sideways under its names. */
+.vtable tr.vm td:first-child, .vtable thead th:first-child, .vtable tfoot td:first-child { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+.vtable thead th:first-child { z-index: 2; }
+.vtable tr.vm:hover td:first-child { background: var(--panel2); }
+.vtable tr.vm.sel td:first-child { background: #262D37; box-shadow: inset 2px 0 0 var(--work); }
+.vtable tr.vgroup th > * { position: sticky; left: 9px; }
+.vtable td.r, .vtable th.r { text-align: right; font-variant-numeric: tabular-nums; }
+.vtable thead th { height: 32px; font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line2); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+/* Headings sort (a click) and resize their column (their right edge, plugin.js). */
+.vsort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; text-transform: inherit; letter-spacing: inherit; }
+.vsort:hover, .vsort.on { color: var(--fg); }
+.vsort:focus-visible { outline: 1px solid var(--work); outline-offset: 2px; border-radius: 2px; }
+.vsort i { font-style: normal; font-size: 9px; letter-spacing: 0; color: var(--work); }
+.vtable thead th .vgrip { position: absolute; top: 0; right: 0; width: 7px; height: 100%; cursor: col-resize; touch-action: none; z-index: 3; }
+.vtable thead th .vgrip::after { content: ''; position: absolute; top: 7px; bottom: 7px; right: 0; border-right: 1px solid var(--line2); }
+.vtable thead th:last-child .vgrip::after { display: none; }
+.vtable thead th .vgrip:hover::after, body.vcolresizing .vtable thead th .vgrip::after { border-right: 2px solid var(--work); top: 0; bottom: 0; }
+body.vcolresizing, body.vcolresizing * { cursor: col-resize !important; user-select: none; -webkit-user-select: none; }
+.vclip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.r .vclip, th.r .vclip { margin-left: auto; }
+.vclip > .vsort { display: inline; }
+.vtable tr.vgroup th { height: 30px; padding-top: 8px; font-size: 12px; font-weight: 600; color: var(--soft); background: var(--panel2); border-top: 1px solid var(--line); }
+.vtable tr.vgroup .sub { font-weight: 500; color: var(--fg); }
+.vtable tr.vgroup .muted { font-weight: 400; margin-left: 4px; }
+.vgnote { color: var(--needs); font-weight: 400; margin-left: 10px; white-space: normal; }
+.vtable tr.vm { height: var(--vrow, 36px); cursor: pointer; border-top: 1px solid var(--line); }
+/* The bottom edge of a row resizes them all (plugin.js). */
+.vtable.edge, .vtable.edge * , body.vresizing, body.vresizing * { cursor: row-resize !important; }
+.vtable.edge tr.vm:hover, body.vresizing .vtable tr.vm { box-shadow: inset 0 -2px 0 var(--work); }
+body.vresizing { user-select: none; -webkit-user-select: none; }
+.vtable .spark.big { display: inline-grid; vertical-align: middle; row-gap: 0; }
+.vtable .spark.big .v { font-size: 12.5px; }
+.vtable tr.vm:hover { background: var(--panel2); }
+.vtable tr.vm.sel { background: #262D37; box-shadow: inset 2px 0 0 var(--work); }
+.vtable tr.vm.off td { color: var(--muted); }
+.vtable tr.vnoterow { cursor: pointer; }
+.vtable tr.vnoterow td { padding: 0 9px 7px 22px; line-height: 1.2; position: sticky; left: 0; }
+.vtable tr.vnoterow .vnotes { max-width: none; white-space: normal; font-size: 12px; }
+.vtable tr.vm:has(+ tr.vnoterow) td { padding-top: 2px; }
+.vrate { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
+.vtable tr.vempty td { height: 32px; font-size: 12.5px; border-top: 1px solid var(--line); }
+.vtable tr.vmore td { padding: 0; background: #1A1E24; border-top: 1px solid var(--line); }
+.vtable tr.vmore .vdetail { position: sticky; left: 0; width: 100cqw; }
+.vtable tfoot td { height: 34px; border-top: 1px solid var(--line2); font-variant-numeric: tabular-nums; }
+.vtable tfoot .l { float: left; }
+.vname { font-weight: 500; }
+.vowner { white-space: nowrap; }
+.vtag { display: inline-block; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 8px; background: var(--park-bg); color: var(--soft); vertical-align: 1px; }
+.vtag.warn { background: var(--needs-bg); color: var(--needs); }
+.vos { display: inline-flex; align-items: center; gap: 7px; }
+.vos i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.varch { font: 11.5px var(--mono); margin-left: 4px; }
+.vrss { font: 11.5px var(--mono); color: var(--soft); }
+.vstatus { font-size: 12px; color: var(--muted); }
+.vstatus.on { color: var(--done); }
+.vnotes { color: var(--needs); font-size: 12.5px; display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+
+/* one VM, opened */
+.vdetail { padding: 14px 16px 16px; white-space: normal; }
+.vdetail .vbanner { margin-bottom: 12px; }
+.vgraphs { display: flex; flex-wrap: wrap; gap: 14px 36px; margin-bottom: 14px; }
+.vgraphs h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.vgraphs h3 .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.vgraphs h3 .vtag { text-transform: none; letter-spacing: 0; }
+.vfacts { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 24px; margin: 0; }
+.vfacts div { min-width: 0; }
+.vfacts dt { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.vfacts dd { margin: 1px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.vfacts dd .btn { margin-left: 6px; }
+
+.vabout { margin-top: 18px; color: var(--muted); font-size: 12.5px; }
+.vabout summary { cursor: pointer; }
+.vabout ul { margin: 8px 0; padding-left: 20px; }
+
+/* a phone: cards */
+.vgh { font-size: 12px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--soft); margin: 18px 0 8px; }
+.vgh .sub { text-transform: none; letter-spacing: 0; color: var(--fg); }
+.vcard { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px; overflow: hidden; }
+.vcard.sel { border-color: var(--work); }
+.vsum { padding: 10px 12px; display: flex; flex-direction: column; gap: 5px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.vcard.sel .vsum { background: #1F252D; }
+.vsum .r1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vsum .r1 b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.vsum .r2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; }
+.vsum .r3 { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.vsum .lab { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.vsum .vnotes { max-width: none; white-space: normal; }
+.vcard .vdetail { border-top: 1px solid var(--line); padding: 12px; }
+.vcard .vgraphs { gap: 12px; }
+@media (max-width: 760px) {
+  .vtiles { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .vtile b { font-size: 18px; }
+  .vfacts { grid-template-columns: 1fr; }
+}

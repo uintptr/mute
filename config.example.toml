@@ -1,0 +1,49 @@
+# mute settings. Copy to ~/.config/mute/config.toml (or pass --config FILE).
+# Where it listens and who may connect are command-line arguments: ./server.py --help
+
+[projects]
+# Where a shell or session with no folder of its own starts (the home folder when empty),
+# and what New project's Folder field starts with.
+default_folder = ""
+
+[notify]
+# Post "<session> is waiting on you" to the bell after this many minutes (0 = never).
+waiting_after_minutes = 10
+
+[ntfy]
+# ntfy topics whose messages also show in the bell (with their click link).
+# Messages mute pushed itself (tagged "mute") are left out.
+subscribe = ["https://ntfy.example.org/my_topic"]
+# Push a bell notification still unread after this many minutes (0 = never),
+# with this command: it is called as  <push_cmd> [push_topic] <message> -t <title> --tags mute [-c <link>]
+push_after_minutes = 5
+push_cmd = "ntfy_send"
+push_topic = ""
+# How mute is reached from the phone, so a pushed notification can link back to it.
+public_url = ""
+
+# Other computers, reached over SSH (Add a computer, in the Explorer). Every key is optional.
+# [remote]
+# dir = ".mute-remote"           # mute's private folder in the home folder there; two mutes must not share one
+# ssh = "ssh"                    # the ssh program
+# claude_version = ""            # "" = the Claude Code version that runs here; "none" = no Claude there
+# claude_args = ""               # added to `claude` there, e.g. "--permission-mode bypassPermissions"
+# claude_token_file = "~/.config/mute/claude-token"  # a token from `claude setup-token`, so Claude there needs no /login
+# drop_hooks = []                # settings.json hooks whose command contains one of these stay here
+# claude_files = ["*.md", "settings.json", "hooks", "commands", "agents", "skills", "output-styles", "statusline.*"]
+# python = "only-managed"        # uv's python-preference there: uv's own Python, never the computer's
+# [remote.computers]             # always connected; the page cannot remove these
+# deb = "deb"                    # name = "ssh host" (a ~/.ssh/config name or user@host)
+
+# Plugins: each loads only when its table is here (enabled = false keeps it off).
+# The VMs view: the test VMs lc_sensor's vmtop.py watches. Every setting: plugins/vms/README.md
+# [plugins.vms]
+# vmtop = "~/lc_sensor/test/infrastructure/vms/vmtop.py"
+# project = "lc-developers"
+# account = ""          # gcloud account (default: the active one)
+# ssh_keys = ""         # your public keys (default: ~/.ssh/*.pub)
+
+# Slack: what `slackntfy --monitor` shows, live; it never posts (Mark read marks conversations read in Slack). Every setting: plugins/slack/README.md
+# [plugins.slack]
+# slackntfy = "~/.local/bin/slackntfy"
+# since_hours = 8       # the history the feed starts with

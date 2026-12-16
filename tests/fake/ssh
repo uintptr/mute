@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""A stand-in for ssh in tests: "the other computer" is this one, with $FAKE_SSH_HOME as its
+home folder, so mute's remote side can be deployed, started, reached and removed without a
+second machine or an SSH server.
+
+    ssh [options] HOST COMMAND...     runs COMMAND with sh -c, as a login would, in that home
+    ssh [options] -N -L LOCAL:FAR HOST    forwards the socket file LOCAL to the socket file FAR
+
+HOST "unreachable" fails as a host that refuses connections does. Options are accepted and
+ignored (-o, -L, -p, -i, -l, -F take a value).
+"""
+import os
+import socket
+import sys
+import threading
+
+args = sys.argv[1:]
+forward, no_command, host, i = "", False, "", 0
+while i < len(args):
+    a = args[i]
+    if a in ("-o", "-p", "-i", "-l", "-F", "-L", "-R", "-D", "-J", "-c", "-m"):
+        if a == "-L":
+            forward = args[i + 1]
+        i += 2
+    elif a.startswith("-"):
+        no_command |= "N" in a
+        i += 1
+    else:
+        host = a
+        i += 1
+        break
+command = " ".join(args[i:])
+if not host:
+    sys.exit("usage: ssh [options] host [command]")
+if host == "unreachable":
+    print(f"ssh: connect to host {host} port 22: Connection refused", file=sys.stderr)
+    sys.exit(255)
+home = os.environ.get("FAKE_SSH_HOME") or sys.exit("ssh (fake): set FAKE_SSH_HOME")
+os.makedirs(home, exist_ok=True)
+
+if no_command and forward:
+    local, far = forward.split(":", 1)
+    try:
+        os.unlink(local)
+    except OSError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(local)
+    server.listen(16)
+
+    def pipe(a: socket.socket, b: socket.socket) -> None:
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    while True:
+        c, _ = server.accept()
+        f = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            f.connect(far)
+        except OSError as e:
+            print(f"channel: open failed: {e}", file=sys.stderr)
+            c.close()
+            continue
+        threading.Thread(target=pipe, args=(c, f), daemon=True).start()
+        threading.Thread(target=pipe, args=(f, c), daemon=True).start()
+
+env = {"HOME": home, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "USER": os.environ.get("USER", ""),
+       "LOGNAME": os.environ.get("USER", ""), "SHELL": "/bin/bash", "LANG": os.environ.get("LANG", "C.UTF-8"),
+       "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
+os.chdir(home)
+os.execve("/bin/sh", ["sh", "-c", command or "exec sh"], env)

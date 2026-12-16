@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""A small stand-in for dtach, for computers mute reaches over SSH, where dtach is rarely
+installed: mute's remote side brings this instead, and needs nothing compiled.
+
+    mute-dtach -n SOCKET [-E] [-z] [-r winch] COMMAND [ARG...]   start COMMAND in a pty, detached
+    mute-dtach -a SOCKET [-E] [-z] [-r winch]                      attach this terminal to it
+
+The options mute passes to dtach are accepted; -E and -z are what this one always does (no
+detach key, no suspend key). The master holds the pty and listens on SOCKET (mode 600); it
+lives until the program in the pty is gone, or until it gets SIGTERM, which hangs the pty up.
+Its command line keeps "dtach -n SOCKET", which is how mute finds a session's master to end it.
+
+Between client and master: the client sends packets (1 byte type, 4 bytes length, data):
+d = typed bytes, w = window size (rows, cols), r = window size and redraw; the master sends
+the pty's output as it comes.
+"""
+
+import fcntl
+import os
+import selectors
+import signal
+import socket
+import struct
+import sys
+import termios
+import tty
+
+HEAD = struct.Struct("!cI")
+
+
+def winsize(fd: int) -> tuple[int, int]:
+    rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+    return rows, cols
+
+
+def set_winsize(fd: int, rows: int, cols: int) -> None:
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def write_all(fd: int, data: bytes) -> None:
+    """To a blocking file descriptor."""
+    while data:
+        data = data[os.write(fd, data):]
+
+
+# ---------------------------------------------------------------- master
+
+def master(path: str, argv: list[str]) -> int:
+    ready_r, ready_w = os.pipe()
+    if os.fork():
+        # The caller waits for the socket, then goes on; the master stays behind.
+        os.close(ready_w)
+        said = os.read(ready_r, 4096)
+        if said != b"ok":
+            sys.stderr.write(said.decode("utf-8", "replace") or "mute-dtach: the master did not start\n")
+            return 1
+        return 0
+    os.close(ready_r)
+    os.setsid()
+    try:
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            listener.bind(path)
+        finally:
+            os.umask(old)
+        listener.listen(8)
+        pid, fd = os.forkpty()
+    except OSError as e:
+        os.write(ready_w, f"mute-dtach: {path}: {e}\n".encode())
+        os._exit(1)
+    if pid == 0:  # the program, in the pty
+        try:
+            os.execvp(argv[0], argv)
+        except OSError as e:
+            os.write(2, f"mute-dtach: {argv[0]}: {e}\n".encode())
+        os._exit(127)
+    devnull = os.open(os.devnull, os.O_RDWR)
+    for n in (0, 1, 2):
+        os.dup2(devnull, n)
+    os.write(ready_w, b"ok")
+    os.close(ready_w)
+
+    def stop(*_: object) -> None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        os._exit(0)  # closing the pty's master hangs up the program in it
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    os.set_blocking(fd, False)
+    sel = selectors.DefaultSelector()
+    sel.register(fd, selectors.EVENT_READ, "pty")
+    sel.register(listener, selectors.EVENT_READ, "listen")
+    clients: dict[socket.socket, bytearray] = {}
+
+    def drop(c: socket.socket) -> None:
+        sel.unregister(c)
+        clients.pop(c, None)
+        c.close()
+
+    while True:
+        for key, _ in sel.select():
+            if key.data == "pty":
+                try:
+                    data = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:  # EIO: nothing holds the pty any more
+                    data = b""
+                if not data:
+                    stop()
+                for c in list(clients):
+                    try:
+                        c.sendall(data)
+                    except OSError:
+                        drop(c)
+            elif key.data == "listen":
+                c, _ = listener.accept()
+                c.settimeout(5)  # a client that stops reading is dropped, not waited on forever
+                clients[c] = bytearray()
+                sel.register(c, selectors.EVENT_READ, "client")
+            else:
+                c = key.fileobj
+                try:
+                    chunk = c.recv(65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    drop(c)
+                    continue
+                buf = clients[c]
+                buf += chunk
+                while len(buf) >= HEAD.size:
+                    kind, size = HEAD.unpack_from(buf)
+                    if len(buf) < HEAD.size + size:
+                        break
+                    body = bytes(buf[HEAD.size:HEAD.size + size])
+                    del buf[:HEAD.size + size]
+                    if kind == b"d":
+                        os.set_blocking(fd, True)
+                        try:
+                            write_all(fd, body)
+                        except OSError:
+                            pass
+                        os.set_blocking(fd, False)
+                    elif kind in (b"w", b"r") and len(body) == 4:
+                        rows, cols = struct.unpack("!HH", body)
+                        same = winsize(fd) == (rows, cols)
+                        set_winsize(fd, rows, cols)  # a new size is a SIGWINCH to the program
+                        if kind == b"r" and same:
+                            # Same size: nudge it, so the program redraws for the new client.
+                            try:
+                                os.killpg(os.tcgetpgrp(fd), signal.SIGWINCH)
+                            except OSError:
+                                set_winsize(fd, rows, max(1, cols - 1))
+                                set_winsize(fd, rows, cols)
+
+
+# ---------------------------------------------------------------- client
+
+def attach(path: str) -> int:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.connect(path)
+    except OSError as e:
+        sys.stderr.write(f"mute-dtach: {path}: {e}\n")
+        return 1
+    send = lambda kind, body: s.sendall(HEAD.pack(kind, len(body)) + body)  # noqa: E731
+    interactive = os.isatty(0)
+    saved = termios.tcgetattr(0) if interactive else None
+    wake_r, wake_w = socket.socketpair()
+    wake_w.setblocking(False)
+    signal.set_wakeup_fd(wake_w.fileno())
+    signal.signal(signal.SIGWINCH, lambda *_: None)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    try:
+        if interactive:
+            tty.setraw(0)
+            send(b"r", struct.pack("!HH", *winsize(0)))
+        sel = selectors.DefaultSelector()
+        sel.register(0, selectors.EVENT_READ, "in")
+        sel.register(s, selectors.EVENT_READ, "sock")
+        sel.register(wake_r, selectors.EVENT_READ, "signal")
+        while True:
+            for key, _ in sel.select():
+                if key.data == "in":
+                    data = os.read(0, 65536)
+                    if not data:
+                        return 0
+                    send(b"d", data)
+                elif key.data == "sock":
+                    data = s.recv(65536)
+                    if not data:
+                        return 0  # the master is gone: so is the session
+                    write_all(1, data)
+                else:
+                    wake_r.recv(64)
+                    if interactive:
+                        send(b"w", struct.pack("!HH", *winsize(0)))
+    except OSError:
+        return 0
+    finally:
+        if saved is not None:
+            termios.tcsetattr(0, termios.TCSANOW, saved)  # not DRAIN: nobody may be reading
+
+
+def main(args: list[str]) -> int:
+    mode, path, rest = "", "", []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-n", "-a") and not mode:
+            if i + 1 >= len(args):
+                break
+            mode, path = a, args[i + 1]
+            i += 2
+        elif a in ("-E", "-z"):
+            i += 1
+        elif a == "-r":
+            i += 2
+        else:
+            rest = args[i:]
+            break
+    if mode == "-a" and path:
+        return attach(path)
+    if mode == "-n" and path and rest:
+        return master(path, rest)
+    sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

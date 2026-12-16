@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- mute as a LaunchAgent of the logged-in user, on the Mac (see README,
+         "Run it as a LaunchAgent"):
+           ln -s ~/.Misc/mute/launchd/ca.uintptr.mute.plist ~/Library/LaunchAgents/
+           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.uintptr.mute.plist
+         Restart:  launchctl kickstart -k gui/$(id -u)/ca.uintptr.mute
+         Stop:     launchctl bootout gui/$(id -u)/ca.uintptr.mute
+         (A stop or restart leaves every session running: they are dtach masters.) -->
+    <key>Label</key>
+    <string>ca.uintptr.mute</string>
+
+    <!-- launchd has no shell of its own, so this bash -c resolves $HOME: the
+         plist names no user, and the log gets an absolute path StandardOutPath
+         could not express. The log holds what mute writes to stderr (it also
+         writes state/mute.log) and anything that stops it before it can log.
+
+         launchd/run starts server.py under Homebrew's Python rather than uv, so
+         the sessions can drive UTM: the reason is written there. Server settings
+         are server.py's arguments, at the end of this line.
+
+         SSH_AUTH_SOCK is ubw's agent, as the login profile sets it: launchd's
+         own is Apple's ssh-agent, without the keys. Sessions get it from the
+         profile anyway; this is for what the server runs itself, such as the
+         VMs plugin's SSH to the VMs. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <string>exec &gt;&gt;"$HOME/Library/Logs/mute.log" 2&gt;&amp;1; export PATH="$HOME/.local/bin:$PATH" SSH_AUTH_SOCK="$HOME/Library/Application Support/ubw/ubw.sock"; exec "$HOME/.Misc/mute/launchd/run" --address 0.0.0.0 --allow 10.0.0.2 --hosts mute.uintptr.ca</string>
+    </array>
+
+    <!-- launchd's own PATH is /usr/bin:/bin:/usr/sbin:/sbin, without uv or
+         Homebrew's dtach and gh, and it sets no LANG. Both are also what each
+         new session's shell starts from, before its login profile runs. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>LANG</key>
+        <string>en_CA.UTF-8</string>
+    </dict>
+
+    <!-- launchd starts its jobs with a soft limit of 256 open files, which the
+         sessions would inherit (a build or an agent soon runs out); a terminal
+         gives its shells 1048576. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>1048576</integer>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Restart on any exit, but not in a tight loop if it cannot bind. -->
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <!-- The sessions' shells are dtach masters the server started. They detach
+         into their own sessions already; this also stops launchd from killing
+         anything left in the job's process group when the server exits, so a
+         restart or a bootout leaves every session running. -->
+    <key>AbandonProcessGroup</key>
+    <true/>
+
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

@@ -1,0 +1,56 @@
+#!/bin/sh
+# A throwaway mute for tests, on port 7710, so the real one (1984) is never touched.
+#
+#   tests/test-server            # runs in the foreground; Ctrl-C (or kill) stops both servers
+#
+# Everything lives in a fresh /tmp/mute-test.XXXXXX folder: state, config, and
+# pushed.log, where the fake ntfy_send writes what would have gone to the phone.
+# A fake ntfy server on 7799 feeds the bell one Slack-like message and one message
+# tagged "mute" (which must be ignored). Nothing reaches the real ntfy or Discord.
+# tests/fake/bin/gh comes first in PATH: the made-up repo mute-test/builds gets the runs
+# written in $dir/gh-runs/<branch>.json and the pull request in $dir/gh-prs/<branch>.json;
+# any other repo goes to the real gh.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+dir=$(mktemp -d /tmp/mute-test.XXXXXX)
+mkdir -p "$dir/src/alpha" "$dir/src/beta" && touch "$dir/src/not-a-folder"
+cat > "$dir/config.toml" <<EOF
+[projects]
+# Where a session with no folder starts, and what New project's Folder starts with.
+default_folder = "$dir/src/beta"
+[notify]
+waiting_after_minutes = 0.2
+[ntfy]
+subscribe = ["http://127.0.0.1:7799/test"]
+push_after_minutes = 0.15
+push_cmd = "$here/fake/ntfy_send"
+public_url = "http://penguin.test:7710"
+[plugins.vms]
+# tests/fake/vmtop.py: made-up VMs; nothing reaches Google, the Macs or SSH.
+vmtop = "$here/fake/vmtop.py"
+interval = 2
+idle_minutes = 1
+gcloud = "$here/fake/bin/gcloud"
+[plugins.slack]
+# tests/fake/slackntfy.py: made-up conversations; nothing reaches Slack. A message dropped
+# as a .json file in $dir/slack-inbox arrives live (see that file); Mark read is logged in
+# $dir/slack-marks.jsonl.
+slackntfy = "$here/fake/slackntfy.py"
+config = "$dir/slackntfy.toml"
+[remote]
+# Other computers: tests/fake/ssh makes "the other computer" this one, with $dir/far as
+# its home folder. Claude is not installed there; uv may use this Mac's Python.
+ssh = "$here/fake/ssh"
+dir = ".mute-far"
+claude_version = "none"
+python = "managed"
+[plugins.broken]
+# A plugin that does not load: mute must start anyway, and say so in the bell.
+path = "$dir/no-such-plugin"
+EOF
+mkdir -p "$dir/gh-runs" "$dir/gh-prs" "$dir/slack-inbox" && printf '[fake]\ninbox = "%s"\nmarks = "%s"\n' "$dir/slack-inbox" "$dir/slack-marks.jsonl" > "$dir/slackntfy.toml"
+uv run --no-project --with aiohttp python -I "$here/fake/ntfy_mock.py" &
+mock=$!
+trap 'kill $mock 2>/dev/null' EXIT INT TERM
+echo "test state in $dir (fake pushes: $dir/pushed.log)"
+PATH="$here/fake/bin:$PATH" FAKE_GH_RUNS="$dir/gh-runs" FAKE_GH_PRS="$dir/gh-prs" FAKE_GCLOUD_LOG="$dir/gcloud.log" FAKE_SSH_HOME="$dir/far" MUTE_FAKE_PUSH_LOG="$dir/pushed.log" "$here/../server.py" --port 7710 --state "$dir/state" --config "$dir/config.toml"

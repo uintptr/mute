@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Post a notification to mute's bell.
+
+    mute-notify "tests are green"                       the message
+    mute-notify "deploy failed" -t "Release 2.4"        with a title
+    mute-notify "PR is up" -u https://github.com/…      with a link to open
+
+Inside a mute session the notification is tied to the session, so it links back
+to it. If nobody reads it in mute within a few minutes, mute pushes it to ntfy.
+Outside mute ($MUTE_SESSION unset) it fails, so callers can fall back to their
+usual notifier.
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def post(url: str, path: str, method: str, headers: dict, data: bytes) -> None:
+    """To mute: over its socket file when $MUTE_SOCKET is set (mute on another computer,
+    reached over SSH), else to $MUTE_URL."""
+    sock = os.environ.get("MUTE_SOCKET")
+    if not sock:
+        req = urllib.request.Request(f"{url}{path}", method=method, headers=headers, data=data)
+        with urllib.request.urlopen(req, timeout=5):
+            return
+    import http.client
+    import socket
+
+    class Conn(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(5)
+            self.sock.connect(sock)
+
+    conn = Conn("localhost", timeout=5)
+    conn.request(method, path, body=data, headers=headers)
+    resp = conn.getresponse()
+    resp.read()
+    if resp.status >= 400:
+        raise OSError(f"HTTP Error {resp.status}: {resp.reason}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                     epilog="\n".join(__doc__.splitlines()[2:]),
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("message")
+    parser.add_argument("-t", "--title", default="")
+    parser.add_argument("-u", "--url", default="")
+    args = parser.parse_args()
+    sid, url = os.environ.get("MUTE_SESSION"), os.environ.get("MUTE_URL")
+    if not sid or not url:
+        print("mute-notify: not inside a mute session ($MUTE_SESSION is unset)", file=sys.stderr)
+        return 1
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get("MUTE_TOKEN"):
+        headers["X-Mute-Token"] = os.environ["MUTE_TOKEN"]
+    body = {"message": args.message, "title": args.title, "url": args.url, "session": sid}
+    try:
+        post(url, "/api/notify", "POST", headers, json.dumps(body).encode())
+    except (urllib.error.URLError, OSError) as e:
+        print(f"mute-notify: {e}", file=sys.stderr)
+        return 1
+    print("mute: notified")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

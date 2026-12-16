@@ -1,0 +1,69 @@
+#!/bin/sh
+# A throwaway Linux "other computer" for tests/remote_linux.py: a Debian 13 container with sshd
+# and a user `muter`, but no curl, no python3 and no ps/pkill/pgrep, reached as the ssh host `lx`.
+#
+#   tests/linux-box up      # prints the folder it made: the key, an ssh config, the `ssh` mute
+#                           # uses, and config.toml for a throwaway mute on 7710
+#   tests/linux-box down    # removes the container and that folder
+#
+# Then:
+#   ./server.py --port 7710 --state <folder>/state --config <folder>/config.toml &
+#   uv run --no-project --with aiohttp python -I tests/remote_linux.py
+#
+# Needs Docker with about 500 MB free (uv's Python and Claude are downloaded in the container).
+# On an Apple Silicon Mac the image may be amd64 and run under emulation, which is fine.
+set -eu
+name=mute-linux-box
+image=${MUTE_LINUX_IMAGE:-debian:13-slim}
+mark=/tmp/mute-linux-box.dir
+case "${1:-}" in
+up)
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  dir=$(mktemp -d /tmp/mute-lx.XXXXXX)  # short: the tunnel's socket file lives under it
+  echo "$dir" > "$mark"
+  ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$dir/key"
+  cat > "$dir/ssh_config" <<EOF
+Host lx
+  HostName 127.0.0.1
+  Port 2222
+  User muter
+  IdentityFile $dir/key
+  IdentitiesOnly yes
+  IdentityAgent none
+  UserKnownHostsFile $dir/known_hosts
+  StrictHostKeyChecking accept-new
+EOF
+  printf '#!/bin/sh\nexec /usr/bin/ssh -F %s/ssh_config "$@"\n' "$dir" > "$dir/ssh" && chmod +x "$dir/ssh"
+  cat > "$dir/config.toml" <<EOF
+[notify]
+waiting_after_minutes = 0
+[ntfy]
+push_after_minutes = 0
+push_cmd = ""
+[remote]
+ssh = "$dir/ssh"
+dir = ".mute-remote-test"
+claude_token_file = "$dir/claude-token"
+EOF
+  # Not a real token: the test only checks that it reaches the sessions there.
+  (umask 077; echo "sk-ant-oat01-mute-linux-box-not-a-real-token" > "$dir/claude-token")
+  docker run -d --name "$name" -p 127.0.0.1:2222:22 "$image" sleep infinity >/dev/null
+  docker exec "$name" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
+    rm -f /usr/bin/ps /usr/bin/pkill /usr/bin/pgrep /bin/ps
+    useradd -m -s /bin/bash muter && mkdir -p /run/sshd ~muter/.ssh && chmod 700 ~muter/.ssh'
+  docker cp "$dir/key.pub" "$name:/home/muter/.ssh/authorized_keys"
+  docker exec "$name" sh -c 'chown -R muter:muter ~muter/.ssh && chmod 600 ~muter/.ssh/authorized_keys && /usr/sbin/sshd'
+  "$dir/ssh" -T -o BatchMode=yes lx 'echo "lx is up: $(uname -sm), home $HOME"' 2>/dev/null
+  echo "$dir"
+  ;;
+down)
+  docker rm -f "$name" >/dev/null 2>&1 && echo "container removed" || true
+  if [ -f "$mark" ]; then
+    dir=$(cat "$mark")
+    case "$dir" in /tmp/mute-lx.?*) rm -rf "$dir" && echo "removed $dir";; esac
+    rm -f "$mark"
+  fi
+  ;;
+*)
+  echo "usage: $0 up|down" >&2; exit 2 ;;
+esac

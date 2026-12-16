@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""gh for the test server (tests/test-server puts this folder first in its PATH).
+
+The made-up repo mute-test/builds gets canned answers, so tests can show a branch's latest
+build without a real repo: `run list --branch B` prints $FAKE_GH_RUNS/B.json (or [] if there
+is none), `run view … --log-failed` prints a short log, and `pr view B` prints $FAKE_GH_PRS/B.json
+(or finds no pull request). Everything else goes to the real gh, the next one in PATH."""
+import os
+import sys
+
+REPO = "mute-test/builds"
+args = sys.argv[1:]
+
+if REPO in args:
+    if args[:2] == ["pr", "view"]:
+        path = os.path.join(os.environ.get("FAKE_GH_PRS", "/nonexistent"), f"{args[2]}.json")
+        if os.path.isfile(path):
+            sys.exit(print(open(path).read()) or 0)
+        sys.exit(print(f'no pull requests found for branch "{args[2]}"', file=sys.stderr) or 1)
+    if args[:2] == ["run", "list"]:
+        branch = args[args.index("--branch") + 1] if "--branch" in args else ""
+        path = os.path.join(os.environ.get("FAKE_GH_RUNS", "/nonexistent"), f"{branch}.json")
+        print(open(path).read() if branch and os.path.isfile(path) else "[]")
+        sys.exit(0)
+    if args[:2] == ["run", "view"] and "--log-failed" in args:
+        print(f"build\tCompile\t2026-12-16T13:30:00Z fake log of run {args[2]}\n"
+              "build\tCompile\t2026-12-16T13:30:01Z error: the fake build failed")
+        sys.exit(0)
+    sys.exit(print(f"fake gh: nothing canned for {' '.join(args)}", file=sys.stderr) or 1)
+
+here = os.path.dirname(os.path.realpath(__file__))
+for d in os.environ.get("PATH", "").split(os.pathsep):
+    exe = os.path.join(d, "gh")
+    if d and os.path.realpath(d) != here and os.path.isfile(exe) and os.access(exe, os.X_OK):
+        os.execv(exe, [exe, *args])
+sys.exit(print("fake gh: no real gh in PATH", file=sys.stderr) or 127)

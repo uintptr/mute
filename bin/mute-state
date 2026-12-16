@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Tell mute what this session is waiting on.
+
+    mute-state waiting "CI on #482"   shown under "Waiting on external" with that reason
+    mute-state parked ["reason"]      moved out of the way
+    mute-state clear                  back to its normal place
+
+Meant for agents (and people) inside a mute session; it reads $MUTE_SESSION and
+$MUTE_URL from the environment the session was started with. The session moves back
+on its own when the agent next needs you or you send it a new prompt.
+"""
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def post(url: str, path: str, method: str, headers: dict, data: bytes) -> None:
+    """To mute: over its socket file when $MUTE_SOCKET is set (mute on another computer,
+    reached over SSH), else to $MUTE_URL."""
+    sock = os.environ.get("MUTE_SOCKET")
+    if not sock:
+        req = urllib.request.Request(f"{url}{path}", method=method, headers=headers, data=data)
+        with urllib.request.urlopen(req, timeout=5):
+            return
+    import http.client
+    import socket
+
+    class Conn(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(5)
+            self.sock.connect(sock)
+
+    conn = Conn("localhost", timeout=5)
+    conn.request(method, path, body=data, headers=headers)
+    resp = conn.getresponse()
+    resp.read()
+    if resp.status >= 400:
+        raise OSError(f"HTTP Error {resp.status}: {resp.reason}")
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] not in ("waiting", "parked", "clear"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    sid, url = os.environ.get("MUTE_SESSION"), os.environ.get("MUTE_URL")
+    if not sid or not url:
+        print("mute-state: not inside a mute session ($MUTE_SESSION is unset)", file=sys.stderr)
+        return 1
+    bucket, reason = sys.argv[1], " ".join(sys.argv[2:]).strip()
+    pin = None if bucket == "clear" else {"bucket": bucket, "reason": reason}
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get("MUTE_TOKEN"):
+        headers["X-Mute-Token"] = os.environ["MUTE_TOKEN"]
+    try:
+        post(url, f"/api/sessions/{sid}", "PATCH", headers, json.dumps({"pin": pin, "by": "agent"}).encode())
+    except (urllib.error.URLError, OSError) as e:
+        print(f"mute-state: {e}", file=sys.stderr)
+        return 1
+    print(f"mute: {bucket}" + (f" ({reason})" if reason else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

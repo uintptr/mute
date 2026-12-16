@@ -1,0 +1,148 @@
+# Agent session manager: plan
+
+Goal: a browser UI for running many Claude Code / Codex / opencode sessions at once, where it is obvious which ones need me, which are working, and which are waiting on something external, and where I can track more projects than I can with tabs.
+
+Sketches: https://claude.ai/artifact/QfbyPDUC5VGoQ5citvpheH (page 1: terminal-first A–D, page 2: project-first E–G)
+
+Status: round one built and tested; round two is using it for a day. The sketch canvas is deleted. The app is `mute` in this folder (see README.md); webterm is untouched.
+
+## 0. Decisions to make
+
+Taken as defaults so the build could start; each is easy to revisit in round two.
+
+- [x] Direction: project-first (E–G) as the main screens, with the terminal views kept as a secondary "Sessions" mode (round 1's rail + terminal)
+- [x] Base: a new app in this folder that reuses webterm's session layer (dtach + replay buffer) and xterm.js setup; webterm itself is not modified
+- [x] Home screen: Inbox (E), since the point is "what needs me"
+- [x] Summaries: no model in round one. Everything comes from hook data and the transcript: the question or command as asked, and the agent's own words just before it as "why it is asking". Free and never wrong; a model can be added later
+- [x] Project: a named piece of work with sessions attached, optionally linked to a repo folder; the branch and GitHub repo are read from that folder, and the PR is found from the branch or set by hand
+
+## 1. Sketches (before any code)
+
+- [x] Round 1: state rail (A), board (B), attention queue (C), phone (D)
+- [x] Round 2: decision inbox (E), projects (F), one project (G)
+- [x] Replace real project, repo, branch, PR and host names with placeholders
+- [x] Third-party review of the canvas: skipped, the running app replaces the sketches
+- [x] Add a "Terminals" area for plain shells with no agent: built in the app (Sessions → Shells) rather than sketched
+- [x] Add the build view: built in the app (project page → Watching for you → Log on a failing check, "open" on every check)
+- [x] Empty states: built in the app (inbox zero, no projects, no sessions, no checks)
+- [x] "Start a project": built in the app (New project → goal, folder, "Start Claude with the goal")
+- [x] Phone version of the project-first screens: built in the app (bottom nav, one column, list → detail)
+- [x] Pick the final direction: iterate on the running app instead of the sketches
+- [x] Delete the canvas (done)
+
+## 2. State model
+
+- [x] Define the session states: needs me, working, waiting on external, done, parked (plus "snoozed", and "shell" for terminals with no agent)
+- [x] Define what moves a session between states, automatically and by hand (`Session.on_hook` in `server.py`; a scripted test of 20 transitions passes)
+- [x] Define an inbox item: permission, question, plan to approve, finished (also: API error, MCP input request, terminal bell)
+- [x] Define the project record: goal, repo, branch, PR, stage, sessions attached
+- [x] Decide where state is stored and how it survives a server restart: `state/sessions.json`, `state/projects.json`, `state/notifications.json`; shells live in dtach, so a restart re-attaches (tested)
+
+## 3. Detection
+
+- [x] Claude Code hooks report state per session (prompt submitted, permission asked, question asked, turn finished, session ended). Tested with a real Claude Code 2.1.347 session
+- [x] Hooks load only inside mute: `claude --settings state/claude-hooks.json`, added by mute when it starts Claude, and by a `claude` shell function exported into mute's bash sessions when you type `claude` yourself (your alias included; tested). Nothing global is installed
+- [x] Pass the session id into each shell so a hook knows which session it is in (`MUTE_SESSION`, `MUTE_URL`, `MUTE_BIN`)
+- [x] Fallback from the terminal itself: bell and OSC 9/777 notifications → needs you; output after you typed → working; quiet 8 s → your turn. Tested with a real opencode 1.18.35: its start-up screen and xterm.js answering its queries do not count as work, a typed prompt does
+- [x] "Waiting on external": a small command the agent calls to declare it (`mute-state waiting "CI on #482"`), plus drag-and-drop by hand. Also automatic when a turn ends with a scheduled wakeup or background tasks pending. Agents learn about it from `~/.claude/CLAUDE.md` (mute-only paragraph)
+- [ ] Codex: **blocked**, Codex is not installed here. Until then it gets the terminal fallback (it is launched as `codex '<prompt>'`)
+- [ ] opencode hooks: launch verified (`opencode --prompt`); it runs on the terminal fallback for now. Wiring it properly = a plugin loaded through `OPENCODE_CONFIG_DIR` (mute-only, like Claude's `--settings`) that turns its events (session.idle, permission asked, question) into `/api/hook` calls. Not built: Claude first
+
+## 4. Acting without the terminal
+
+- [x] Answer a permission prompt from the page (Allow / Always / Deny typed into the session). Tested live: the option numbers are read off the screen, and nothing is sent unless the prompt is on screen
+- [x] Answer a multiple-choice question from the page (tested live)
+- [x] Send a free-text reply, or queue one while the agent works: it is typed in when the turn ends (tested with scripted hooks)
+- [x] Always show the raw command under a summarised question
+- [ ] Not tested live yet: approving a plan (ExitPlanMode) from the page. It is built ("answer in your own words" is tested live since 2026-12-16, in `tests/questions_live.py`)
+- [x] A question in several parts, and multiple-choice questions: answered on the page one at a time, with the review's Submit at the end (2026-12-16; before, only the first part was)
+
+## 5. GitHub watching
+
+- [x] Poll PR, checks and review state per project with `gh` (every 60 s, `--gh-poll`; "Check now" on the page). Tested read-only on a public PR (cli/cli#15349, 31 checks)
+- [x] Derive the stage track (Plan → Build → PR open → CI → Review → Merged)
+- [x] Wake the agent when a watched check or review changes (per-project switch, off by default: types "[mute] CI failed… Carry on from there." into an idle Claude session)
+- [x] The branch's latest build in the project's strip (asked for on 2026-12-16): the newest run started by hand, its status, times, commit (flagged when the folder has moved on) and a Log when it failed; only shown, no note or Wake. Tested on canned runs through `tests/fake/bin/gh` (Chromium and Firefox, desktop and phone) and read-only on the real lc_sensor branch
+- [x] Show a failing job's log (`gh run view --log-failed`, last 400 lines), or link to it. Passing checks fold into one line
+
+## 6. UI build
+
+- [x] Server pushes state changes to the browser live (one WebSocket, no polling)
+- [x] Home screen from the chosen direction (Inbox: decisions, then things to review)
+- [x] Full terminal view (xterm.js), one click from anywhere
+- [x] Plain shells area
+- [x] Count of sessions needing me in the window title and favicon
+- [x] Keyboard shortcuts: jump to session (Ctrl+K), next that needs me (j/k), allow (a), deny (d), options 1–9, `?` lists them
+- [x] Phone layout (checked at 390 px)
+
+## 7. Notifications
+
+- [x] Bell in the top bar: notes from agents (`mute-notify "msg" -t title -u url`), from mute ("X is waiting on you" after 10 min, CI/review changes), and from ntfy topics you subscribe to (your Slack DMs/mentions via slackntfy), each with its link
+- [x] Unread for 5 minutes → pushed to the phone with `ntfy_send` (tagged `mute`, so mute does not read its own pushes back). Tested with a fake `ntfy_send`; the real one is configured in `~/.config/mute/config.toml`
+- [x] `~/.claude/CLAUDE.md`: inside mute, agents notify through `mute-notify` and declare waits with `mute-state`; outside mute nothing changed
+- [x] Snooze per session (10 min, from the inbox or the terminal's answer bar)
+- [x] Pushes link back to mute: `public_url` is `https://mute.uintptr.ca`
+
+## 8. Open questions
+
+- [x] Does a public canvas link expose its version history? Moot: the canvas is deleted
+- [ ] Cost and accuracy of summaries if a model writes them
+- [x] How to handle sessions on more than one machine (mac and this host): one mute controls the others over SSH (round two, "Other computers")
+- [x] Access control once this is reachable from anywhere: host-name allowlist, no cross-origin actions, optional `--token`, `--allow` IP list (as webterm's ALLOW). Binds to 127.0.0.1 unless told otherwise
+
+## 9. Round two (to decide)
+
+- [ ] **Now**: try it for real, moving from webterm to mute for a day, with webterm as the fallback; note what gets in the way
+- [x] Server settings are command-line arguments (`--address`, `--port`, `--allow`, `--hosts`, `--token`/`--token-file`, `--config`, `--state`, `--gh-poll`) instead of `MUTE_*` variables
+- [x] Reach it from anywhere: `https://mute.uintptr.ca` (`public_url` in the config, so pushes link back)
+- [ ] opencode plugin (section 3), Codex once installed
+- [x] Default port 1984 (was 7700)
+- [x] Folder suggestions in the Folder fields, from `[projects] folders` in the config (globs allowed); replaced on 2026-12-16 by:
+- [x] The Folder fields complete as they are typed, like the shell's Tab, on whichever computer the field is for, and the config's list is gone (asked for on 2026-12-16)
+- [x] IDE layout: activity bar, resizable side panel (Inbox, Explorer tree, Sessions by state), status bar
+- [x] Sub-projects: drag a project onto another in the Explorer, or pick "Inside" in the project dialogs
+- [x] Rename in the Explorer: double-click a name or press F2; sessions also in Sessions by state (only the copy clicked becomes a box)
+- [x] Project colours: right-click menu in the Explorer, or the project dialogs; sub-projects show their parent's
+- [x] Notes leave the bell (marked read, not pushed) when their session closes, its question is answered, or their project is deleted; on startup, notes of sessions that ended meanwhile too
+- [x] A pull request followed by several projects gives one note per change, not one per project (2026-12-16: PR #1226 was followed by three projects, two in one folder); each project's log still has it (`pr_notes_test.py`)
+- [x] A project page's breadcrumb shows its folder, then its repo (a link) and branch, then "also:" the projects in the same folder or on the same PR (2026-12-16; `crumb_ui.py`)
+- [x] Folders in the home folder are shown without `~/`, the home itself as `~`, others in full, everywhere a folder is shown; Folder boxes keep `~/` (2026-12-16)
+- [x] Alt+click on a project's chevron folds or unfolds everything inside it; its menu has Fold / Unfold everything inside (2026-12-16; `fold_ui.py`)
+- [x] A computer's group in the Explorer ("Projects @ name") folds with a click on its heading; Alt+click its projects too; folded, it counts what waits on you (2026-12-16; `remote_ui.py`)
+- [x] A session's right-click menu, in the Explorer and a project's Sessions: Rename, Waiting on…, Park (or Back), Close… (2026-12-16: only projects had one; `fold_ui.py`)
+- [x] New worktree: a branch of a project's repo in `<repo>-worktrees/<branch>`, with a sub-project there; deleting it can remove the worktree, never with changes or a session in it; on other computers too (2026-12-16; `worktree_test.py`, `worktree_ui.py`, `remote_test.py`)
+- [x] A new session showed up only after a long wait: the page now shows what it creates from the server's reply, pings its events socket (every 15 s, on returning to the tab, after starting something) and replaces it when it goes silent; static files are sent with `Cache-Control: no-cache`
+- [x] Delete project did nothing when confirmed from Settings (and after an earlier "yes", deleted without waiting for the answer): a dialog that replaces another now ignores the old one's late close event, and every dialog starts with no answer. Delete project is also in the Explorer's right-click menu
+- [x] Logging: `state/mute.log` (rotated) and the terminal; requests that change something and every refusal with its reason and client, pages and terminals connecting, session states, notes, ntfy and GitHub trouble; `--debug`, `--log`
+- [x] Marking a note read: a failure now says so (it was silent), and a sign-in proxy turning requests away says to reload
+- [x] One-click shells, as webterm's +: `+ New shell` in the top bar (▾ for the dialog), `Alt+Shift+T` everywhere, the side panels' icons, the project page, "New shell here" in the Explorer menu; it starts next to what is on screen
+- [x] Resume earlier Claude conversations: a Conversation list in New session (`claude --resume <id>` with mute's hooks, in the folder it started in); one still open in another Claude can't be picked
+- [x] Sessions come back after the computer restarts (asked for on 2026-12-16): same id, name, project and log, a shell in its folder, Claude resumed in its conversation, a cut-off turn to review. Also when the sessions die a moment before mute, as at a shutdown. Tested with a real Claude (`restore_live.py`, its own mute) and on another computer through the fake ssh (`remote_test.py`). Not yet: a real reboot of the Mac or the Chromebook
+- [x] Plugins: optional parts in `plugins/<name>/`, loaded only when the config has `[plugins.<name>]` (their settings in that table); a broken one is left out and the bell says why
+- [x] VMs plugin: lc_sensor's vmtop.py as a page (activity bar under Sessions, `g v`, phone tab): table by Google Cloud and Mac, one-hour graphs, cost, notes, a VM's details; polls only while shown. Tested on a fake vmtop and on the real one (read-only, no SSH). Rows resize together by their bottom edge (graphs grow with them; kept per browser); columns sort (click a heading) and resize (drag its edge); the OS is three columns, Platform / Arch / Version
+- [x] New project asks for no goal (the user does not use it); "Start Claude in the folder" starts it with no prompt. A goal set earlier still shows, and can be edited in Project settings
+- [x] A project's folder is set or changed from its page: double-click "no folder" (or the path) at the top, one tap on a phone
+- [x] `[projects] default_folder` (the user's is `~/lc_sensor`): where a session with no folder starts, and New project's Folder to begin with
+- [x] A project's PR status as GitHub says it (Draft, Ready for review, Approved, Changes requested, Merged, Closed) by its name, on its card, in Watching for you and the status bar; a draft is not counted as waiting on review
+- [x] A project's session opens inside the project's page on wide screens (`#/project/<p>/<s>`), with Full screen and Hide; phones keep the terminal alone; while it is open, the main column is the terminal alone (the project's sessions, log and plan come back with Hide)
+- [x] Project folders blue (#42A5F5) or the project's colour: filled when closed, an outline when open; status as the corner dot
+- [x] Slack plugin (`plugins/slack/`): slackntfy's `--monitor` feed as a page (activity bar under the VMs, `g m`, phone tab): conversations latest first, one feed or one conversation, Slack's formatting, ping reasons and "For me only", threads read on demand, links to Slack (open, or copy the link); new messages counted per browser, the ping count on its button. Read only. Tested on a fake slackntfy (desktop and phone, Chromium and Firefox) and on the real Slack (read only)
+- [x] Plugins can put a count on their activity bar button and phone tab (`badge()`); their buttons follow the config's order
+- [x] No drag-and-rename hint under the Explorer (the user didn't want it; the README and the `?` help keep it)
+- [x] The Explorer's button, on the Slack or VMs page, goes back to the project or terminal that was open before (it used to leave the Slack page in the main area)
+- [x] No Inbox button in the activity bar (the user didn't use it): on a wide screen the Inbox is a page with its list beside the item (status bar counts, `g i`), and mute opens on the projects; the phone keeps the Inbox as its home
+- [x] Emoji from a picker window (ChromeOS, GNOME, macOS): a rename box no longer closes when the picker takes the focus, and the terminal no longer drops an emoji picked after the picker's shortcut
+- [x] Slack: Mark read (a conversation's page, ✓✓ on its row) and Mark all read, in Slack itself: the read marker only moves forward, a conversation whose marker Slack does not give is left alone, and what came after the page's `seq` stays unread. Thread markers are not touched. Tested on the fake (each case, logged marks), not against the real Slack
+- [x] No Sessions by state in the side panel (the user didn't use it): wide screens send `#/sessions` and the status bar's working/waiting to the Explorer; the phone keeps its Sessions page. The phone's five tabs fit 390 px (plain totals hidden there)
+- [x] No Sessions tab on the phone either (2026-12-16): Projects lists every session; `#/sessions` goes there; the bottom bar is Inbox, Projects and the plugins'. A phone terminal's ← goes to its project
+- [x] A sub-project without a folder of its own starts its shells and sessions in its parent's (the nearest up the tree), and follows it when it changes; New sub-project leaves the folder empty for that; its page shows the folder it works in. Branch and PR stay its own folder's
+- [x] VMs: an Owner column (2026-12-16): the `owner` label (a session's hex left out), a UTM VM's from its name, else who created it from the audit log (once per VM, through gcloud). Sorts; on the phone cards and in a VM's details. Tested on the fake vmtop and a fake gcloud (Chromium and Firefox) and read-only on the real project (nine labels, one VM made by hand found in the audit log)
+- [x] The VMs table takes the whole width: no VMs side panel (the user didn't use it); on the VMs page the side panel steps aside until another activity button or Alt+Shift+F asks for it. Alt+Shift+F works outside terminals too
+- [x] A LaunchAgent for the Mac (`launchd/ca.uintptr.mute.plist`, through `launchd/run`): Homebrew's Python from a venv rather than uv, so sessions can drive UTM; PATH, LANG and 1048576 open files set; tested as a throwaway agent on 7712 (sessions survive kickstart and bootout, `utmctl list` works from a session, LAN reachable)
+- [x] Other computers (asked for on 2026-12-15): Add a computer (the Explorer's header) copies mute, uv and the Claude settings into `~/.mute-remote` there over SSH, starts it with `uv run` (uv's own Python), downloads the same Claude Code, and reaches it through an SSH tunnel to a unix socket. Its projects and sessions show under "Projects @ name"; requests, terminals and notes go through this mute. `bin/mute-dtach` stands in for dtach there. Tested on the Mac against itself through `tests/fake/ssh` (`remote_test.py`, `remote_ui.py` in Chromium and Firefox)
+- [x] Other computers on a real Linux: `tests/linux-box` (amd64 Debian 13 in Docker, no curl, python3 or procps) and `tests/remote_linux.py`, through a real ssh. It found two bugs, fixed: Debian's /etc/profile dropped mute's `bin` and Claude from PATH (bash now starts there with mute's rcfile), and uv's Python had no CA certificates for the Claude download (certifi)
+- [x] Exit full screen (2026-12-16): a button in a full-screen terminal's top bar, back to its project's page with the terminal in it (the project name in front of the session's was the only way, and was not found)
+- [x] Full screen is remembered per session (2026-12-16): one put in full screen opens so from the Explorer and every link, after a reload too, until its Exit full screen; other sessions open in their project
+- [x] Other computers by password (2026-12-16): a computer that refuses the key, or that ssh has no host key for yet, shows Log in… (and stops retrying by itself); the password logs in once, through mute-askpass, and is kept nowhere: one ssh master stays, which mute's ssh and the tunnel go through, outliving a restart of mute, until it drops (then the page asks again) or Log out. The first time, the host key's fingerprint is shown to check, and only that key is accepted. Tested with the real ssh against a password-only test server (`tests/password_live.py`, Chromium and Firefox): host key, wrong fingerprint, wrong password, a shell, the password in no file, a restart, Log out, removal
+- [ ] Other computers not tried yet: an arm64 Linux, Alpine (musl), a real VM (deb, u24)
+- [ ] Model-written summaries, or keep the agent's own words

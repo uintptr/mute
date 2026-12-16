@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for ~/.local/bin/ntfy_send in tests: records the arguments instead of pushing.
+printf '%s\n' "$*" >> "${MUTE_FAKE_PUSH_LOG:-/tmp/mute-fake-pushed.log}"

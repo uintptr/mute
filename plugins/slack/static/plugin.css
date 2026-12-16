@@ -1,0 +1,99 @@
+/* mute's Slack plugin. Colours come from mute's own variables (static/app.css). */
+
+/* the conversations (side panel, and a phone's Slack tab) */
+.slack-side .sidehead .chip { text-transform: none; letter-spacing: 0; font-size: 11px; padding: 0 7px; }
+.slrow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px 6px 14px; color: var(--fg); border-left: 2px solid transparent; }
+.slrow:hover { background: var(--panel2); text-decoration: none; }
+/* Mark read, over the row's age and badge while hovered. */
+.slitem { position: relative; }
+.slmark { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: none; padding: 5px 6px; border: 1px solid var(--line2); border-radius: 6px; background: var(--panel2); color: var(--muted); cursor: pointer; line-height: 0; }
+.slmark:hover { color: var(--fg); border-color: var(--muted); }
+.slmark[disabled] { opacity: .5; cursor: progress; }
+.slitem:hover > .slmark, .slmark:focus-visible { display: block; }
+.slitem:hover .age, .slitem:hover .slrt .badge { visibility: hidden; }  /* the button takes their place */
+.slrow.sel { background: #262D37; border-left-color: var(--work); }
+.slrow.all { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 2px; }
+.slrow .slk { margin-top: 1px; }
+.slrt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.slrt .l1, .slrt .l2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.slrt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.slrow.fresh .nm { font-weight: 600; }
+.slrt .age { flex: none; color: var(--muted); font-size: 11.5px; }
+.slrt .gist { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.slrow.fresh .gist { color: var(--soft); }
+.slrt .badge { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; }
+.badge.quiet { background: var(--line2); color: var(--fg); }
+.slk { flex: none; width: 16px; display: inline-flex; justify-content: center; color: var(--muted); font-weight: 600; font-size: 14px; line-height: 18px; }
+.slk svg { display: block; margin-top: 2px; }
+.slack-side .hint { margin-top: 10px; }
+.page.slack .slack-side { margin: 0 -24px; }
+
+/* banners */
+.slbanner { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; background: var(--work-bg); color: var(--work); font-size: 13px; }
+.slbanner.warn { background: var(--needs-bg); color: var(--needs); }
+.slbanner.bad { background: var(--bad-bg); color: var(--bad); }
+.slbanner.small { margin: 6px 12px; font-size: 12px; padding: 6px 10px; }
+.slbad { color: var(--bad); }
+
+/* the feed */
+.page.slack.feed .pagehead h1 { display: flex; align-items: center; gap: 6px; }
+.page.slack.feed .pagehead h1 .slk { font-size: 20px; width: auto; }
+.btn.on { background: var(--work-bg); border-color: var(--work); color: var(--work); }
+.slback { color: var(--muted); font-size: 14px; }
+.slmore { display: block; margin: 0 auto 12px; }
+.slfeed { max-width: 980px; }
+.slday { display: flex; align-items: center; gap: 10px; margin: 18px 0 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; letter-spacing: .04em; }
+.slday::before, .slday::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.slconv { display: flex; align-items: center; gap: 4px; margin: 14px 0 2px; color: var(--work); font-size: 12.5px; font-weight: 600; }
+.slconv .slk { color: var(--work); width: auto; font-size: 13px; }
+.slconv:hover { text-decoration: none; color: var(--fg); }
+
+.slmsg { position: relative; display: flex; gap: 10px; padding: 3px 58px 3px 8px; border-left: 2px solid transparent; border-radius: 0 6px 6px 0; }
+.slmsg:hover { background: var(--panel); }
+.slmsg.new { border-left-color: var(--work); }
+.slmsg.new.ping { border-left-color: var(--needs); }
+.slmsg.ping { background: #1D1A10; }
+.slmsg.ping:hover { background: #241F12; }
+/* a reply right under its parent (or another reply of that thread), behind a bar as in the terminal's feed */
+.slmsg.inthread .slb { border-left: 2px solid var(--line2); padding-left: 10px; }
+.slt { flex: none; width: 38px; padding-top: 2px; color: var(--muted); font: 11.5px var(--mono); }
+.slmsg.cont .slt { visibility: hidden; }
+.slmsg.cont:hover .slt { visibility: visible; }
+.slb { flex: 1; min-width: 0; }
+.slh { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.slh .who { font-size: 13.5px; }
+.sltag { font-size: 10.5px; line-height: 15px; padding: 0 6px; border-radius: 8px; background: var(--line); color: var(--soft); }
+.sltag.ping { background: var(--needs-bg); color: var(--needs); font-weight: 600; }
+.sltext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; line-height: 1.45; color: var(--fg); }
+.sltext a { color: var(--work); }
+.sltext code { font: 12.5px var(--mono); background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.slcode { margin: 4px 0; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; font: 12.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); }
+.slquote { display: inline-block; border-left: 3px solid var(--line2); padding-left: 8px; color: var(--soft); }
+.slctx, .slreplies { display: block; max-width: 100%; margin: 1px 0 2px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slreplies { color: var(--work); font-weight: 600; margin-top: 3px; }
+.slctx:hover, .slreplies:hover { color: var(--fg); }
+.slfiles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.slfile { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line2); border-radius: 6px; color: var(--soft); font-size: 12px; }
+/* Copy the link, open in Slack: at the top right, on hover. */
+.slacts { position: absolute; top: 4px; right: 8px; display: none; gap: 6px; }
+.slacts > * { display: block; padding: 2px; border: 0; background: none; color: var(--muted); line-height: 0; cursor: pointer; }
+.slacts > *:hover { color: var(--fg); }
+.slmsg:hover > .slacts, .slmsg:focus-within > .slacts { display: flex; }
+
+.slthread { margin: 6px 0 6px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); padding: 4px 0 6px; }
+.slthead { display: flex; align-items: center; gap: 10px; padding: 2px 6px 4px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.slthead a { font-size: 12px; }
+.slthread .slmsg { padding-right: 58px; }
+.slthread > p { margin: 6px 12px; }
+
+@media (max-width: 760px) {
+  .page.slack .slack-side { margin: 0 -14px; }
+  .slmsg { padding: 4px 54px 4px 4px; gap: 8px; }
+  .slt { width: 34px; font-size: 11px; }
+  .slacts { display: flex; opacity: .55; top: 1px; right: 4px; gap: 2px; }
+  .slacts > * { padding: 5px; }  /* bigger to tap */
+  .slrow { padding: 9px 12px; }
+  .slmark, .slitem:hover > .slmark { display: none; }
+  .page.slack.feed .pagehead > .muted { flex-basis: 100%; }  /* the buttons together on the line below */
+  .slitem:hover .age, .slitem:hover .slrt .badge { visibility: visible; }
+}

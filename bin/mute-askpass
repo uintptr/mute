@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""ssh's SSH_ASKPASS while mute logs in to another computer for the page (Log in…).
+
+ssh runs it with its question as the only argument: a password prompt, or whether to trust a
+host key it does not know. It hands the question to mute over $MUTE_ASKPASS, a unix socket
+mute opens for that one login, and prints mute's answer; it exits 1, which ssh takes as no
+answer, when mute has none. The password goes from mute to ssh through this pipe only: it is
+never written anywhere, nor put in an argument or the environment.
+"""
+import os
+import socket
+import sys
+
+path = os.environ.get("MUTE_ASKPASS", "")
+if not path:
+    sys.exit(1)
+question = sys.argv[1] if len(sys.argv) > 1 else ""
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(30)
+try:
+    s.connect(path)
+    s.sendall(question.encode("utf-8", "replace"))
+    s.shutdown(socket.SHUT_WR)
+    reply = b""
+    while chunk := s.recv(4096):
+        reply += chunk
+except OSError:
+    sys.exit(1)
+# "y" and the answer, or "n" for none.
+if not reply.startswith(b"y"):
+    sys.exit(1)
+sys.stdout.write(reply[1:].decode("utf-8", "replace") + "\n")

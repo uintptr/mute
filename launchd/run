@@ -1,0 +1,28 @@
+#!/bin/bash
+# Starts mute the way its LaunchAgent (launchd/ca.uintptr.mute.plist) does; the
+# arguments go to server.py.
+#
+# server.py runs under Homebrew's Python from a venv, not through its `uv run`
+# shebang. macOS asks the program launchd started whether a session may send Apple
+# Events (utmctl driving UTM): uv is refused outright, without a prompt, while
+# Homebrew's Python can be granted it (Privacy & Security → Automation → Python →
+# UTM). webterm's agent runs the same Python for the same reason, so its grant
+# applies to mute too.
+#
+# The venv is made on the first start, and made again when a Homebrew upgrade has
+# broken it. Its packages follow server.py's inline dependencies on every start
+# (uv reads them; once they are in place it needs no network).
+set -u
+python=/opt/homebrew/opt/python@3.15/bin/python3.15
+venv="$HOME/.local/share/mute/venv"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+
+if ! "$venv/bin/python" -c '' 2>/dev/null; then
+    echo "mute: making $venv with $python"
+    "$python" -m venv --clear "$venv" || exit 1
+fi
+if ! uv pip install --quiet --python "$venv/bin/python" --requirements "$here/server.py"; then
+    echo "mute: could not install server.py's packages into $venv; starting with what it has"
+fi
+cd "$here" || exit 1
+exec "$venv/bin/python" "$here/server.py" "$@"

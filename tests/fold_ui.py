@@ -1,0 +1,168 @@
+"""Folding in the Explorer, on the throwaway mute (tests/test-server, port 7710): a click on a
+project's chevron folds it alone; Alt+click, or its menu, folds or unfolds everything inside it.
+Then a session's right-click menu: Rename, Waiting on… / Park, Close.
+Chromium by default, or the browser named second. Screenshots go to OUT.
+
+    uv run --no-project --with playwright==1.63.0 python -I tests/fold_ui.py /tmp/shots [firefox]
+"""
+import glob
+import json
+import os
+import re
+import sys
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+BASE = "http://127.0.0.1:7710"
+OUT = sys.argv[1]
+BROWSER = sys.argv[2] if len(sys.argv) > 2 else "chromium"
+os.makedirs(OUT, exist_ok=True)
+fails = []
+FOLD, UNFOLD = re.compile(r"^Fold everything inside"), re.compile(r"^Unfold everything inside")  # has_text alone is a substring, any case
+
+
+def check(what, ok, info=""):
+    print(("ok   " if ok else "FAIL ") + what + (f"  ({info})" if info != "" and not ok else ""))
+    if not ok:
+        fails.append(what)
+
+
+def call(method, path, body=None):
+    req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read() or b"null")
+
+
+def launch(pw):
+    if BROWSER == "firefox":
+        return pw.firefox.launch()
+    exe = sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell"))
+                 + glob.glob(os.path.expanduser("~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac*/chrome-headless-shell")))
+    return pw.chromium.launch(executable_path=exe[-1]) if exe else pw.chromium.launch()
+
+
+# Top › (Mid › Deep), Side; a session in each, so each can fold. Lone has no sub-project.
+pid, sid = {}, {}
+for name, parent in (("Top", ""), ("Mid", "Top"), ("Deep", "Mid"), ("Side", "Top"), ("Lone", "")):
+    pid[name] = call("POST", "/api/projects", {"name": f"Fold {name}", "parent": pid.get(parent, "")})["id"]
+    sid[name] = call("POST", "/api/sessions", {"project": pid[name], "name": f"in-{name.lower()}", "cwd": "/tmp"})["id"]
+
+try:
+    with sync_playwright() as pw:
+        br = launch(pw)
+        page = br.new_page(viewport={"width": 1400, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{BASE}/#/projects")
+        page.evaluate("localStorage.removeItem('mute.folded')")
+        page.reload()
+
+        prow = lambda n: page.locator(f'#side .trow.proj[data-pid="{pid[n]}"]')
+        srow = lambda n: page.locator(f'#side .trow.sess[data-sid="{sid[n]}"]')
+        chev = lambda n: prow(n).locator("button.tw")
+        shown = lambda *ns: all(prow(n).count() == 1 for n in ns)
+        hidden = lambda *ns: all(prow(n).count() == 0 for n in ns)
+        stored = lambda: set(json.loads(page.evaluate("localStorage.getItem('mute.folded') || '[]'")))
+        srow("Deep").wait_for()
+        check("everything starts open", shown("Top", "Mid", "Deep", "Side") and srow("Deep").count() == 1)
+        check("a project with sub-projects says what Alt+click does", "Alt+click" in (chev("Top").get_attribute("title") or ""))
+        check("one with none does not", not chev("Lone").get_attribute("title"), chev("Lone").get_attribute("title"))
+
+        chev("Top").click(modifiers=["Alt"])
+        page.wait_for_timeout(200)
+        check("Alt+click folds it and everything inside", hidden("Mid", "Deep", "Side") and {pid["Top"], pid["Mid"], pid["Deep"], pid["Side"]} <= stored(), stored())
+        chev("Top").click()
+        page.wait_for_timeout(200)
+        check("a click then opens it alone: its sub-projects stay folded",
+              shown("Mid", "Side") and hidden("Deep") and srow("Top").count() == 1 and srow("Side").count() == 0
+              and chev("Mid").get_attribute("aria-expanded") == "false")
+        page.screenshot(path=f"{OUT}/fold-inside-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 400, "height": 400})
+        chev("Top").click()
+        page.wait_for_timeout(200)
+        chev("Top").click(modifiers=["Alt"])
+        page.wait_for_timeout(200)
+        check("Alt+click on a folded one unfolds everything inside", shown("Mid", "Deep", "Side") and srow("Deep").count() == 1
+              and not ({pid["Top"], pid["Mid"], pid["Deep"], pid["Side"]} & stored()), stored())
+
+        def menu(name):
+            prow(name).locator("a.tl").click(button="right")
+            m = page.locator(".menu")
+            m.wait_for()
+            return m
+
+        m = menu("Top")
+        check("its menu: Fold everything inside, nothing to unfold", m.locator("button", has_text=FOLD).count() == 1
+              and m.locator("button", has_text=UNFOLD).count() == 0)
+        m.locator("button", has_text=FOLD).click()
+        page.wait_for_timeout(200)
+        check("which folds them all", hidden("Mid", "Deep", "Side") and chev("Top").get_attribute("aria-expanded") == "false")
+        page.reload()
+        prow("Top").wait_for()
+        check("a reload keeps them folded", hidden("Mid", "Deep", "Side"))
+        m = menu("Top")
+        check("then: Unfold everything inside", m.locator("button", has_text=UNFOLD).count() == 1
+              and m.locator("button", has_text=FOLD).count() == 0)
+        m.locator("button", has_text=UNFOLD).click()
+        page.wait_for_timeout(200)
+        check("which opens them all", shown("Mid", "Deep", "Side") and srow("Deep").count() == 1)
+        chev("Mid").click()
+        page.wait_for_timeout(200)
+        m = menu("Top")
+        check("partly folded: both", m.locator("button", has_text=FOLD).count() == 1
+              and m.locator("button", has_text=UNFOLD).count() == 1)
+        page.screenshot(path=f"{OUT}/fold-menu-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 600, "height": 520})
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+        m = menu("Lone")
+        check("a project without sub-projects has neither", m.locator("button", has_text="everything inside").count() == 0)
+        page.keyboard.press("Escape")
+
+        # A session's menu: Rename, Waiting on… / Park (or back), and Close.
+        def smenu(name):
+            srow(name).locator("a.tl").click(button="right")
+            m = page.locator(".menu")
+            m.wait_for()
+            return m
+
+        bucket = lambda name: next(s for s in call("GET", "/api/state")["sessions"] if s["id"] == sid[name])["bucket"]
+        m = smenu("Lone")
+        items = [" ".join(i.split()) for i in m.locator("[role=menuitem]").all_inner_texts()]
+        check("a session's menu: rename, waiting on, park, close", items == ["Rename F2", "Waiting on…", "Park", "Close…"], items)
+        m.locator("[data-act=pin]").click()
+        page.wait_for_timeout(500)
+        check("Park parks it", bucket("Lone") == "parked", bucket("Lone"))
+        m = smenu("Lone")
+        m.locator("[data-act=unpin]", has_text="Back from parked").click()
+        page.wait_for_timeout(500)
+        check("and Back from parked brings it back", bucket("Lone") != "parked", bucket("Lone"))
+        smenu("Lone").locator("[data-act=rename-session]").click()
+        box = srow("Lone").locator("input.rename")
+        box.wait_for(timeout=3000)
+        check("Rename gives the name's box in the tree", box.input_value() == "in-lone")
+        page.keyboard.press("Escape")
+        smenu("Lone").locator("[data-act=kill]").click()
+        page.locator('#dlg button[value="yes"]').click()
+        srow("Lone").wait_for(state="detached", timeout=5000)
+        check("Close… asks, then closes it", all(s["id"] != sid["Lone"] for s in call("GET", "/api/state")["sessions"]))
+        sid.pop("Lone")
+        page.goto(f"{BASE}/#/project/{pid['Top']}")
+        row = page.locator(f'#view .srow[data-sid="{sid['Top']}"]')
+        row.click(button="right")
+        m = page.locator(".menu")
+        m.wait_for()
+        check("a project page's session row has the menu too, renaming in a dialog",
+              m.locator("[data-act=rename]").count() == 1 and m.locator("[data-act=kill]").count() == 1)
+        page.screenshot(path=f"{OUT}/session-menu-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 1000, "height": 500})
+        page.keyboard.press("Escape")
+        check("no page errors", not errors, errors)
+        br.close()
+finally:
+    for s in sid.values():
+        call("DELETE", f"/api/sessions/{s}")
+    for name in ("Deep", "Mid", "Side", "Top", "Lone"):
+        call("DELETE", f"/api/projects/{pid[name]}")
+
+print("ALL OK" if not fails else f"{len(fails)} FAILED")
+sys.exit(1 if fails else 0)

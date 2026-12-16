@@ -1,0 +1,5 @@
+# Runtime: sessions, projects, notifications, dtach sockets (see --state)
+/state/
+# Folders the live tests work in (inside the repo, so Claude already trusts them)
+/tests/tmp/
+__pycache__/
