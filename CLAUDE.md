@@ -134,11 +134,31 @@ These are also in `plan.md`:
 - A plugin's `badge()` counts on its activity button and phone tab; plugin buttons and tabs follow the config's order (`pluginAfter`).
 - The VMs plugin (`plugins/vms/`, README there): `vmtop_feed.py` imports vmtop.py by path and runs its pollers, a JSON line per poll; `plugin.py` runs it only while `GET /api/plugins/vms` keeps being asked (every 5 s while the page shows the VMs) and SIGTERMs it `idle_minutes` after, which deletes its UTM subscriptions. Settings become vmtop's options and gcloud's/vmtop's environment (`CLOUDSDK_CORE_ACCOUNT`, `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE`, `GCPVMS_QUOTA_PROJECT`).
 
-**LaunchAgent** (`launchd/`; the user guide's "As a LaunchAgent")
-- `ca.uintptr.mute.plist` follows webterm's `~/Library/LaunchAgents/ca.uintptr.xterm-web.plist`: `bash -c` for `$HOME`, the log in `~/Library/Logs/mute.log`, `AbandonProcessGroup` so sessions outlive a restart or bootout.
-- `launchd/run` runs `server.py` with Homebrew's `python@3.15` from `~/.local/share/mute/venv`, never `uv run`: TCC asks the program launchd started for Apple Events (utmctl → UTM), refuses uv without a prompt, and lets Python be granted. The packages come from `server.py`'s inline metadata (`uv pip install --requirements server.py`).
+**Services** (`services/`; the user guide's "As a service")
+- `install.py` (asked for on 2026-12-16, with `~/.Misc` taken out of the files) installs from the templates `launchd/ca.uintptr.mute.plist` on macOS and `systemd/mute.service` on Linux. It uses only the standard library (the Mac's own `python3` is 3.9).
+  - Placeholders: `@MUTE_DIR@` is the checkout, from install.py's own location; it starts a program's path, and the whole path is quoted as one word (`shell_word`: shlex, then XML-escaped; `systemd_word`: `%%`, `$$`, double quotes). `@NAME@` is `--name` (default `mute`): the unit, the label `ca.uintptr.<name>`, the log. It is limited to `[a-z0-9]` and single dashes because it goes into XML comments, where `--` is illegal (so no command with `--` in the plist's comments either). `@ARGS@` is what follows `--`; with none, mute listens on 127.0.0.1:1984.
+  - The file is written through a rename, so a symlink left by the old instructions (the Mac's `~/Library/LaunchAgents/ca.uintptr.mute.plist` was one) is replaced, not written through into the repo.
+  - Then it runs `bootout` (if loaded), `enable`, and `bootstrap` (retried: the old job can take a moment to go), or `daemon-reload`, `enable`, `restart`. It checks the service is running 3 s later. `--dry-run` prints the file and commands; `--uninstall` stops the service and removes the file.
+- The Mac's real mute runs with `--address 0.0.0.0 --allow 10.0.0.2 --hosts mute.uintptr.ca` (they were in the plist until 2026-12-16). Never run install.py without `--dry-run` or a throwaway `--name`: it restarts the user's real mute.
+
+**LaunchAgent** (`services/launchd/`)
+- `ca.uintptr.mute.plist` follows webterm's `~/Library/LaunchAgents/ca.uintptr.xterm-web.plist`: `bash -c` for `$HOME`, the log in `~/Library/Logs/<name>.log`, `AbandonProcessGroup` so sessions outlive a restart or bootout.
+- `services/launchd/run` runs `server.py` with Homebrew's `python@3.15` from `~/.local/share/mute/venv`, never `uv run`: TCC asks the program launchd started for Apple Events (utmctl → UTM), refuses uv without a prompt, and lets Python be granted. The packages come from `server.py`'s inline metadata (`uv pip install --requirements server.py`). It finds the checkout two folders up.
 - launchd gives a soft limit of 256 open files, no LANG, and Apple's ssh-agent rather than ubw's. The plist sets all three: the server's own children (vmtop's SSH) get no login profile. The sessions' profile rebuilds PATH and SSH_AUTH_SOCK.
-- Test it as a throwaway agent: a copy of the plist with another label, `--port 7712`, `--state` and `--config` in a `/tmp/mute-la.XXXXXX` folder, loaded with `launchctl bootstrap gui/$(id -u) <file>`. Never bootstrap, kickstart or boot out `ca.uintptr.mute` itself without asking: it is the user's real mute.
+- install.py's plist side has only been tested by rendering it on Linux (it parses, and bash gets back the path and arguments, spaces, quotes and `&` included), not on a Mac. Test it there with `services/install.py --name mute-la -- --port 7712 --state <tmp>/state --config <tmp>/config.toml`, with `<tmp>` a `/tmp/mute-la.XXXXXX` folder, then `--uninstall --name mute-la`. Never bootstrap, kickstart or boot out `ca.uintptr.mute` itself without asking: it is the user's real mute.
+
+**systemd user service** (`services/systemd/mute.service`, asked for on 2026-12-16)
+- It follows webterm's `~/.config/systemd/user/xterm-web.service` on the user's Linux laptop: `ExecStart=<checkout>/server.py` through its uv shebang (no TCC on Linux), `Restart=always`, `KillMode=process` so the dtach sessions, which sit in the unit's cgroup, outlive a stop or restart. The main process is `uv`, which passes SIGTERM on to server.py: a stop logs "stopping: N sessions keep running" and ends `inactive`, not `failed`.
+- The user manager's PATH has no `~/.local/bin` (uv, `ntfy_send`, claude), its `SSH_AUTH_SOCK` is gcr's rather than ubw's, and a service's soft open-files limit is 1024. The unit sets `PATH`, `SSH_AUTH_SOCK=%h/.local/share/ubw/ubw.sock` and `LimitNOFILE=524288` (the manager's hard limit). LANG comes from the manager.
+- At a shutdown the user manager stops mute before the rest of the cgroup is killed, so `STOPPING` is set before the sessions end and they come back (simulated, not tested with a real shutdown).
+- Tested on 2026-12-16 with `services/install.py --name mute-sdtest -- --port 7712 --state <tmp>/state --config <tmp>/config.toml` (`<tmp>` a `/tmp/mute-sd.XXXXXX` folder, `[ntfy] push_cmd = ""`), then `--uninstall --name mute-sdtest`:
+  - a session's shell had 524288 files and ubw's agent;
+  - it survived restart, stop and a reinstall with other arguments;
+  - killed after a stop, it came back on the next start;
+  - a token with spaces, quotes, `%` and `$` reached server.py intact;
+  - a symlink left where the unit goes was replaced, its target untouched;
+  - a mute that cannot start makes install.py exit 1.
+- Never touch `xterm-web.service`: it is the user's webterm.
 
 **Other computers** (the "other computers" section of `server.py`; `hostGroup`, `addComputerDialog`, `hostMenu` in `app.js`; the user guide's "Other computers")
 - `HOSTS` holds a `Remote` per computer: the page's in `state/hosts.json`, the config's `[remote.computers]` as `fixed` (the page can't remove them). `[remote]` settings: `REMOTE_DEFAULTS`.

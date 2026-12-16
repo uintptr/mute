@@ -30,23 +30,45 @@ Restarting the server does not end any session: it re-attaches to them.
 
 Restarting the computer does end them, but mute brings them back when it next starts: each session under its old name and project, a shell in its folder, and Claude resumed in its conversation (`claude --resume`) where Claude was running. Their scrollback and whatever ran in them (a build, a server) are gone. A turn the restart cut off shows as to review, and the session's log says it was brought back. A session you closed, or left with `exit`, stays closed. The same holds on other computers: their sessions come back when mute reaches them again.
 
-### As a LaunchAgent (macOS)
+### As a service
 
-`launchd/ca.uintptr.mute.plist` runs mute as a LaunchAgent of the logged-in user, as webterm's agent does: it starts at login, restarts if it stops, and needs no terminal open.
+`services/install.py` installs mute as a service of the logged-in user, as webterm's are: a LaunchAgent on macOS, a systemd user service on Linux. It starts at login, restarts if it stops, and needs no terminal open.
 
 ```sh
-ln -s ~/.Misc/mute/launchd/ca.uintptr.mute.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.uintptr.mute.plist
+services/install.py -- --address 0.0.0.0 --allow 10.0.0.2   # server.py's arguments go after --
+services/install.py --dry-run -- --port 1985                  # show the file and the commands; change nothing
+services/install.py --uninstall
+```
+
+- It fills in the templates in `services/` (`launchd/ca.uintptr.mute.plist`, `systemd/mute.service`) with this checkout's folder, the service's name and server.py's arguments, writes the result where launchd or systemd looks for it, (re)starts mute and checks it is running. With no arguments, mute listens on 127.0.0.1:1984.
+- To change the arguments, or after moving the checkout, run it again with all the arguments you want: it replaces the file and restarts mute.
+- Installing, restarting, stopping and uninstalling all leave every session running.
+- `--name NAME` installs another mute beside the first (another checkout, say, with its own `--port` and `--state`): `NAME.service`, or `ca.uintptr.NAME` on macOS. The default is `mute`.
+
+On macOS:
+
+```sh
 launchctl kickstart -k gui/$(id -u)/ca.uintptr.mute    # restart, after changing server.py
 launchctl bootout gui/$(id -u)/ca.uintptr.mute         # stop (until the next login)
 ```
 
-- The server's arguments are at the end of the plist's `bash -c` line. After changing the plist, bootout and bootstrap again: kickstart does not re-read it.
-- Stopping or restarting it leaves every session running.
-- It runs through `launchd/run`, which starts `server.py` with Homebrew's Python (`python@3.15`) from a venv in `~/.local/share/mute/venv`, not with uv. macOS asks the program launchd started whether a session may drive UTM (`utmctl`), and only Python can be granted that (Privacy & Security → Automation → Python → UTM). It is the same Python, and so the same grant, as webterm's agent.
-- `launchd/run` makes the venv on the first start, makes it again if a Homebrew upgrade broke it, and installs `server.py`'s packages into it with uv.
+- It runs through `services/launchd/run`, which starts `server.py` with Homebrew's Python (`python@3.15`) from a venv in `~/.local/share/mute/venv`, not with uv. macOS asks the program launchd started whether a session may drive UTM (`utmctl`), and only Python can be granted that (Privacy & Security → Automation → Python → UTM). It is the same Python, and so the same grant, as webterm's agent.
+- `services/launchd/run` makes the venv on the first start, makes it again if a Homebrew upgrade broke it, and installs `server.py`'s packages into it with uv.
 - What would go to the terminal goes to `~/Library/Logs/mute.log`, besides `state/mute.log`.
 - The plist sets what launchd leaves out and a terminal gives its shells: `PATH` with Homebrew, `LANG`, a limit of 1048576 open files instead of 256, and `SSH_AUTH_SOCK` pointing to ubw's agent (launchd's is Apple's, without the keys), for what the server runs itself, such as the VMs plugin's SSH.
+
+On Linux:
+
+```sh
+systemctl --user restart mute      # after changing server.py
+systemctl --user stop mute         # stop (until the next login or boot)
+journalctl --user -u mute -f       # what would go to the terminal
+loginctl enable-linger $USER       # start at boot, and keep running while logged out
+```
+
+- It runs `server.py` through its own `uv run` shebang: Linux has nothing like macOS's question about UTM.
+- `KillMode=process` stops only the server, as webterm's unit does, which is how the sessions outlive it (systemd logs that their processes "remain running").
+- The unit sets what the user manager leaves out and a terminal gives its shells: `~/.local/bin` in `PATH` (for uv, `ntfy_send` and Claude), a limit of 524288 open files instead of 1024, and `SSH_AUTH_SOCK` pointing to ubw's agent, for what the server runs itself (SSH to other computers, `git fetch`, the VMs plugin's SSH).
 
 The Folder fields (new project, new session, project settings, and the folder at the top of a project's page) complete what you type, the way Tab does in a shell: a list under the field shows the folders whose path starts with it, each ending in `/` so you can go on into it. ↓ and ↑ pick one, Enter or a click takes it, Tab takes the only one (or what they all start with), and Escape closes the list. A path without `/` or `~` at the start is taken as under the home folder; hidden folders show once you type the dot. Clicked while empty (or with ↓), a field lists the folders in your home folder.
 
@@ -274,6 +296,6 @@ The server logs to `state/mute.log` (rotated at 5 MB, three old files kept) and 
 - `bin/mute-hook`, `bin/mute-state`, `bin/mute-notify`: what sessions call. Mute puts `bin/` on their `PATH`, and `$MUTE_BIN` points to it.
 - `bin/mute-dtach`: a Python stand-in for dtach, used on other computers.
 - `plugins/`: plugins, each loaded only when the config names it; `plugins/vms` is the VMs view, `plugins/slack` the Slack one.
-- `launchd/`: the LaunchAgent (`ca.uintptr.mute.plist`) and `run`, which it starts.
+- `services/`: running mute as a service. `install.py` installs one from the templates: `launchd/ca.uintptr.mute.plist` (the macOS LaunchAgent) with `launchd/run`, which it starts, and `systemd/mute.service` (the Linux user service).
 - `tests/`: a throwaway test server (port 7710, fake ntfy, fake vmtop, fake ssh), a throwaway Linux computer in Docker (`linux-box`), and the scripts that drive them; see `CLAUDE.md`.
 - `plan.md`: what is done, what is blocked, what is next.

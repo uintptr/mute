@@ -1,6 +1,6 @@
 #!/bin/bash
-# Starts mute the way its LaunchAgent (launchd/ca.uintptr.mute.plist) does; the
-# arguments go to server.py.
+# Starts mute the way its LaunchAgent (services/launchd/ca.uintptr.mute.plist)
+# does; the arguments go to server.py.
 #
 # server.py runs under Homebrew's Python from a venv, not through its `uv run`
 # shebang. macOS asks the program launchd started whether a session may send Apple
@@ -15,7 +15,7 @@
 set -u
 python=/opt/homebrew/opt/python@3.15/bin/python3.15
 venv="$HOME/.local/share/mute/venv"
-here="$(cd "$(dirname "$0")/.." && pwd)"
+here="$(cd "$(dirname "$0")/../.." && pwd)"
 
 if ! "$venv/bin/python" -c '' 2>/dev/null; then
     echo "mute: making $venv with $python"

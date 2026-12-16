@@ -3,23 +3,25 @@
 <plist version="1.0">
 <dict>
     <!-- mute as a LaunchAgent of the logged-in user, on the Mac (see README,
-         "Run it as a LaunchAgent"):
-           ln -s ~/.Misc/mute/launchd/ca.uintptr.mute.plist ~/Library/LaunchAgents/
-           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ca.uintptr.mute.plist
-         Restart:  launchctl kickstart -k gui/$(id -u)/ca.uintptr.mute
-         Stop:     launchctl bootout gui/$(id -u)/ca.uintptr.mute
+         "As a service"). services/install.py makes it from the template in
+         mute's services/launchd/, with this checkout's folder, the agent's
+         name and server.py's arguments filled in, and loads it. To change
+         them, run install.py again rather than editing this file.
+         Restart:  launchctl kickstart -k gui/$(id -u)/ca.uintptr.@NAME@
+         Stop:     launchctl bootout gui/$(id -u)/ca.uintptr.@NAME@
          (A stop or restart leaves every session running: they are dtach masters.) -->
     <key>Label</key>
-    <string>ca.uintptr.mute</string>
+    <string>ca.uintptr.@NAME@</string>
 
     <!-- launchd has no shell of its own, so this bash -c resolves $HOME: the
          plist names no user, and the log gets an absolute path StandardOutPath
          could not express. The log holds what mute writes to stderr (it also
          writes state/mute.log) and anything that stops it before it can log.
 
-         launchd/run starts server.py under Homebrew's Python rather than uv, so
-         the sessions can drive UTM: the reason is written there. Server settings
-         are server.py's arguments, at the end of this line.
+         services/launchd/run starts server.py under Homebrew's Python rather
+         than uv, so the sessions can drive UTM: the reason is written there.
+         Server settings are server.py's arguments, at the end of this line
+         (what install.py was given after its double dash).
 
          SSH_AUTH_SOCK is ubw's agent, as the login profile sets it: launchd's
          own is Apple's ssh-agent, without the keys. Sessions get it from the
@@ -29,7 +31,7 @@
     <array>
         <string>/bin/bash</string>
         <string>-c</string>
-        <string>exec &gt;&gt;"$HOME/Library/Logs/mute.log" 2&gt;&amp;1; export PATH="$HOME/.local/bin:$PATH" SSH_AUTH_SOCK="$HOME/Library/Application Support/ubw/ubw.sock"; exec "$HOME/.Misc/mute/launchd/run" --address 0.0.0.0 --allow 10.0.0.2 --hosts mute.uintptr.ca</string>
+        <string>exec &gt;&gt;"$HOME/Library/Logs/@NAME@.log" 2&gt;&amp;1; export PATH="$HOME/.local/bin:$PATH" SSH_AUTH_SOCK="$HOME/Library/Application Support/ubw/ubw.sock"; exec @MUTE_DIR@/services/launchd/run @ARGS@</string>
     </array>
 
     <!-- launchd's own PATH is /usr/bin:/bin:/usr/sbin:/sbin, without uv or

@@ -1,0 +1,49 @@
+# mute as a systemd user service, on Linux (see README, "As a service").
+# services/install.py makes it from the template in mute's services/systemd/,
+# with this checkout's folder, the service's name and server.py's arguments (what
+# follows install.py's `--`) filled in, and enables and (re)starts it. To change
+# them, run install.py again rather than editing this file.
+#   systemctl --user restart @NAME@     # after changing server.py
+#   systemctl --user stop @NAME@        # until the next login or boot
+#   journalctl --user -u @NAME@ -f      # what mute writes to stderr (it also writes state/mute.log)
+# (A stop or restart leaves every session running: they are dtach masters.)
+#
+# With `loginctl enable-linger $USER` it starts at boot and keeps running while
+# you are logged out; without it, it starts at your first login and stops at your
+# last logout.
+
+[Unit]
+Description=mute: Claude Code, opencode and Codex sessions in one browser page
+
+[Service]
+Type=exec
+# Through server.py's own `uv run --script` shebang: Linux has no TCC to need the
+# Mac's Homebrew Python.
+ExecStart=@MUTE_DIR@/server.py @ARGS@
+# Restart on any exit, but not in a tight loop if it cannot bind.
+Restart=always
+RestartSec=10
+
+# The user manager's PATH has no ~/.local/bin, so no uv (the shebang would fail
+# with status 127), ntfy_send or claude. It is also what each new session's shell
+# starts from, before its login profile runs.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# ubw's agent, as the login profile sets it: the user manager's is gcr's, without
+# the keys. Sessions get it from the profile anyway; this is for what the server
+# runs itself: SSH to other computers, git fetch for a new worktree, the VMs
+# plugin's SSH to the VMs.
+Environment=SSH_AUTH_SOCK=%h/.local/share/ubw/ubw.sock
+# A service's soft limit of open files is 1024, which the sessions would inherit
+# (a build or an agent soon runs out); a terminal gives its shells 524288, the
+# user manager's hard limit.
+LimitNOFILE=524288
+
+# The sessions' shells are dtach masters the server started, so they sit in this
+# unit's cgroup, and the default would kill them all with the server. Only the
+# main process (uv, which passes the signal on to server.py) is stopped, so a stop
+# or restart leaves every session running. At a shutdown, mute stops before the
+# rest of the cgroup is killed, so it keeps the sessions to bring back.
+KillMode=process
+
+[Install]
+WantedBy=default.target
