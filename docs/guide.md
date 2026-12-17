@@ -24,7 +24,7 @@ Then open http://127.0.0.1:1984. To reach it from another machine, as with webte
 | `--state DIR` | `./state` | sessions, projects, notifications, dtach sockets |
 | `--gh-poll SECONDS` | `60` | time between GitHub checks of each project |
 
-Restarting the server does not end any session: it re-attaches to them.
+Restarting the server does not end any session: it re-attaches to them. A terminal open in the page reconnects by itself and shows its screen as it was: mute keeps each terminal's recent output while it restarts, and has the program in it (Claude, an editor) draw itself again.
 
 Restarting the computer does end them, but mute brings them back when it next starts: each session under its old name and project, a shell in its folder, and Claude resumed in its conversation (`claude --resume`) where Claude was running. Their scrollback and whatever ran in them (a build, a server) are gone. A turn the restart cut off shows as to review, and the session's log says it was brought back. A session you closed, or left with `exit`, stays closed. The same holds on other computers: their sessions come back when mute reaches them again.
 

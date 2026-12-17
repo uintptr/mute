@@ -335,9 +335,9 @@ class Term:
     HISTORY = 512 * 1024
     PENDING_MAX = 256 * 1024
 
-    def __init__(self, session: "Session", size: tuple[int, int]) -> None:
+    def __init__(self, session: "Session", size: tuple[int, int], replay: bytes = b"") -> None:
         self.s = session
-        self.history = bytearray()
+        self.history = bytearray(replay[-self.HISTORY:])  # what it showed before mute restarted
         self.viewers: dict[web.WebSocketResponse, asyncio.Queue[bytes | None]] = {}
         self.size = size
         self.screen = pyte.Screen(*size)
@@ -470,6 +470,23 @@ class Term:
         if enter:
             await asyncio.sleep(0.25)
             await self.write(b"\r")
+
+    def redraw(self) -> None:
+        """Have the program draw its screen again, after mute restarted. dtach's own redraw is a
+        SIGWINCH at the same size, which Node (so Claude Code) ignores and bash only answers with
+        its prompt line, so the size really changes, by a row, and back. Each step waits for the
+        program: a size changed and back before it looks is no change to it."""
+        cols, rows = self.size
+
+        def step(r: int) -> None:
+            if self.s.term is self and self.size == (cols, rows):  # else the page resized it already
+                try:
+                    set_winsize(self.master, cols, r)
+                except OSError:
+                    pass
+        loop = asyncio.get_running_loop()
+        loop.call_later(0.5, step, rows - 1)
+        loop.call_later(1.0, step, rows)
 
     def resize(self, cols: int, rows: int) -> None:
         cols, rows = max(20, min(cols, 500)), max(5, min(rows, 200))
@@ -711,8 +728,10 @@ class Session:
         Bus.changed()
         return s
 
-    def attach(self) -> None:
-        self.term = Term(self, self.size)
+    def attach(self, replay: bytes = b"", redraw: bool = False) -> None:
+        self.term = Term(self, self.size, replay)
+        if redraw:
+            self.term.redraw()
 
     def ended(self, by_itself: bool = False) -> None:
         if STOPPING:
@@ -4325,7 +4344,11 @@ async def on_startup(app: web.Application) -> None:
             continue
         s = Session(sid, metas.get(sid, {}))
         Session.all[sid] = s
-        s.attach()
+        # Its screen as mute left it, then the program drawn again, so a terminal opened now
+        # isn't blank until something is typed.
+        s.attach(take_replay(sid), redraw=True)
+    for f in replay_dir().glob("*.bin"):  # sessions gone meanwhile
+        f.unlink(missing_ok=True)
     # The ones that died meanwhile (the computer restarted, most often) are brought back below.
     dead = {sid: meta for sid, meta in metas.items() if sid not in Session.all and ID.match(sid) and isinstance(meta, dict)}
     # Notes about sessions that ended while mute was not running.
@@ -4376,7 +4399,35 @@ async def on_shutdown(app: web.Application) -> None:
         await ws.close(code=1001, message=b"server restarting")
     for s in list(Session.all.values()):
         if s.term:
+            save_replay(s.id, bytes(s.term.history))
             await s.term.shutdown()
+
+
+def replay_dir() -> Path:
+    """Each terminal's recent output, kept while mute restarts (the sessions go on under dtach)."""
+    return STATE / "replay"
+
+
+def save_replay(sid: str, data: bytes) -> None:
+    if not data:
+        return
+    try:
+        replay_dir().mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(replay_dir() / f"{sid}.bin", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError as e:
+        log.warning("session %s: its screen could not be kept for the restart: %s", sid, e)
+
+
+def take_replay(sid: str) -> bytes:
+    path = replay_dir() / f"{sid}.bin"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return b""
+    path.unlink(missing_ok=True)
+    return data
 
 
 def parse_args() -> argparse.Namespace:
