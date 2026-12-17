@@ -19,6 +19,11 @@ subscribe = ["https://ntfy.example.org/my_topic"]
 push_after_minutes = 5
 push_cmd = "ntfy_send"
 push_topic = ""
+# Quiet hours: nothing is pushed between these times (this computer's local time; past midnight
+# is fine). A note that comes due meanwhile stays in the bell, and is pushed when they end if it
+# is still unread. "17:00", "1700" or 17:00:00; both "" for no quiet hours.
+quiet_start = "17:00"
+quiet_end = "08:00"
 # How mute is reached from the phone, so a pushed notification can link back to it.
 public_url = ""
 

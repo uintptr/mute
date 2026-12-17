@@ -279,6 +279,16 @@ The bell collects:
 
 A note still unread after a few minutes is pushed to your phone through `ntfy_send`. Mute tags these pushes so it does not read them back.
 
+**Quiet hours.** Nothing is pushed from 17:00 to 08:00, in the computer's own time; notes still reach the bell. One that comes due meanwhile is pushed when quiet hours end, if you haven't read it by then. To change them, or to have none, set them in the config's `[ntfy]` table:
+
+```toml
+[ntfy]
+quiet_start = "22:00"   # or "2200"; one set alone keeps the other's default
+quiet_end = "07:00"     # both "" for no quiet hours
+```
+
+mute reads them when it starts (`systemctl --user restart mute`, or `launchctl kickstart -k` on the Mac), and its log says which they are. A time it can't read stops it with a message saying which.
+
 Read marks are kept by the server (`state/notifications.json`), not in the browser, so every computer that opens the same mute sees the same ones. If marking read fails, the page says why. Behind a sign-in proxy, a page left open can outlive its sign-in: the page still updates, but what you do is turned away, and the message says to reload.
 
 ## Plugins

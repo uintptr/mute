@@ -24,6 +24,9 @@ waiting_after_minutes = 0.2
 subscribe = ["http://127.0.0.1:7799/test"]
 push_after_minutes = 0.15
 push_cmd = "$here/fake/ntfy_send"
+# No quiet hours: pushes at any hour, as the tests expect.
+quiet_start = ""
+quiet_end = ""
 public_url = "http://penguin.test:7710"
 [plugins.vms]
 # tests/fake/vmtop.py: made-up VMs; nothing reaches Google, the Macs or SSH.

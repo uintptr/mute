@@ -110,7 +110,7 @@ def load_config() -> dict[str, Any]:
     config: dict[str, Any] = {
         "notify": {"waiting_after_minutes": 10},
         "ntfy": {"subscribe": [], "push_after_minutes": 5, "push_cmd": "ntfy_send",
-                 "push_topic": "", "public_url": ""},
+                 "push_topic": "", "public_url": "", "quiet_start": "17:00", "quiet_end": "08:00"},
         "projects": {"default_folder": ""},
         "claude": {"hooks": True},
         "plugins": {},
@@ -1360,6 +1360,43 @@ def note_link(note: dict[str, Any]) -> str:
     return f"{base}/#/project/{note['project']}" if note["project"] else f"{base}/"
 
 
+# [ntfy] quiet_start and quiet_end (asked for on 2026-12-17; 17:00 to 08:00 unless set, both ""
+# for none): no push between them, in this computer's local time; minutes after midnight, read
+# once in main(). A note that comes due then waits in the bell, and is pushed when they end if it
+# is still unread.
+QUIET: tuple[int, int] | None = None
+
+
+def quiet_hours(cfg: dict[str, Any]) -> tuple[int, int] | None:
+    """"22:00" or "2200" (or a TOML time, 22:00:00 unquoted) as minutes; both "": none."""
+    def minutes(key: str) -> int | None:
+        v = cfg.get(key)
+        if v in (None, ""):
+            return None
+        if isinstance(v, datetime.time):
+            return v.hour * 60 + v.minute
+        m = re.fullmatch(r"\s*(\d{1,2}):?(\d{2})\s*", v) if isinstance(v, str) else None
+        if not m or int(m[1]) > 23 or int(m[2]) > 59:
+            raise ValueError(f"{key} = {v!r}: expected a time such as \"22:00\"")
+        return int(m[1]) * 60 + int(m[2])
+    start, end = minutes("quiet_start"), minutes("quiet_end")
+    if (start is None) != (end is None):
+        raise ValueError('quiet_start and quiet_end go together: set both, or both to "" for no quiet hours')
+    return None if start is None or start == end else (start, end)
+
+
+def is_quiet(t: float | None = None) -> bool:
+    if not QUIET:
+        return False
+    local = time.localtime(now() if t is None else t)
+    minute, (start, end) = local.tm_hour * 60 + local.tm_min, QUIET
+    return start <= minute < end if start < end else minute >= start or minute < end  # past midnight
+
+
+def hhmm(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
 async def push_loop() -> None:
     """Send notes nobody has read to ntfy, so they reach the phone when the page isn't open."""
     while True:
@@ -1369,8 +1406,15 @@ async def push_loop() -> None:
         cmd = shutil.which(str(cfg.get("push_cmd") or ""))
         if after <= 0 or not cmd:
             continue
+        quiet = is_quiet()
         for note in list(NOTES):
             if note["read"] or not note["push"] or note["pushed"] or now() - note["t"] < after * 60:
+                continue
+            if quiet:
+                if not note.get("held"):
+                    note["held"] = now()
+                    log.info("note %s: quiet hours, pushed at %s if still unread", note["id"], hhmm(QUIET[1]))
+                    Bus.changed()
                 continue
             args = [cmd] + ([str(cfg["push_topic"])] if cfg.get("push_topic") else [])
             where = f"@{note['host']}" if note.get("host") else ""
@@ -1383,7 +1427,8 @@ async def push_loop() -> None:
                 note["push_error"] = short(err, 200)
                 log.warning("note %s: pushing to ntfy failed (%s): %s", note["id"], code, note["push_error"])
             else:
-                log.info("note %s: unread for %g min, pushed to ntfy", note["id"], after)
+                log.info("note %s: unread for %g min, pushed to ntfy%s", note["id"], after,
+                         " after quiet hours" if note.get("held") else "")
             Bus.changed()
 
 
@@ -4357,6 +4402,8 @@ async def on_startup(app: web.Application) -> None:
             n["read"] = True
     log.info("started: %d sessions re-attached, %d projects, %d notes (%d unread)", len(Session.all), len(PROJECTS),
              len(NOTES), sum(1 for n in NOTES if not n["read"]))
+    if QUIET:
+        log.info("quiet hours: no push to ntfy from %s to %s (%s)", hhmm(QUIET[0]), hhmm(QUIET[1]), time.strftime("%Z"))
     app["tasks"] = [asyncio.create_task(t()) for t in (scan_loop, waiting_loop, push_loop, gh_loop)]
     if dead:
         app["tasks"].append(asyncio.create_task(restore_sessions(dead)))
@@ -4462,7 +4509,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
-    global STATE, SOCKS, HOOKS_FILE, RCFILE, CONFIG_PATH, BIND, PORT, TOKEN, EXTRA_HOSTS, GH_POLL
+    global STATE, SOCKS, HOOKS_FILE, RCFILE, CONFIG_PATH, BIND, PORT, TOKEN, EXTRA_HOSTS, GH_POLL, QUIET
     global REMOTE, SOCKET_PATH, DTACH_CMD, CLAUDE_DIR, CLAUDE_VERSION, CLAUDE_ARGS, CLAUDE_DOWNLOADS
     args = parse_args()
     BIND, PORT = args.address, args.port
@@ -4476,6 +4523,10 @@ def main() -> None:
     except OSError as e:
         sys.exit(f"--token-file: {e}")
     CONFIG.update(load_config())
+    try:
+        QUIET = quiet_hours(CONFIG["ntfy"])
+    except ValueError as e:
+        sys.exit(f"{CONFIG_PATH}: [ntfy] {e}")
     CLAUDE_ARGS = args.claude_args.strip()
     if args.remote:
         REMOTE, SOCKET_PATH = True, STATE / "mute.sock"

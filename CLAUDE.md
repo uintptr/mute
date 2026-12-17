@@ -59,6 +59,7 @@ User guide: `docs/guide.md`; `README.md` is the short version, around the pictur
 - Notifications:
   - a bell in the top bar collects notes from agents (`mute-notify`), from mute itself, and from ntfy topics;
   - notes still unread after a few minutes are pushed to the phone through `ntfy_send`;
+  - but not in quiet hours (asked for on 2026-12-17, with 17:00 to 08:00 as the default; both `""` for none): `[ntfy] quiet_start` and `quiet_end` (`"17:00"`, `"1700"` or a TOML time), local time, past midnight allowed; a note due meanwhile is held (`held`) and pushed when they end if still unread. `quiet_hours` reads them in `main()` (a bad one stops mute, as a TOML error does), `is_quiet` in `push_loop`. `tests/quiet_test.py`;
   - not through Discord.
 - `~/.claude/CLAUDE.md` (a symlink to `~/.Misc/desktop/claude/CLAUDE.md`) has one paragraph that applies **only inside mute** (`$MUTE_SESSION` set): agents notify with `$MUTE_BIN/mute-notify` and declare waits with `$MUTE_BIN/mute-state`. Outside mute, nothing about the user's setup changes.
 - Server settings are command-line arguments (`--address`, `--port`, `--allow`, …), never `MUTE_*`-style environment variables. Reason: the user's shell already exports `BIND`, `PORT` and `ALLOW` for webterm. Environment variables are only for what mute passes *into* sessions: `MUTE_SESSION`, `MUTE_URL`, `MUTE_BIN`, `MUTE_TOKEN`, `MUTE_HOOKS`, and on another computer `MUTE_SOCKET`, `MUTE_PYTHON`, `MUTE_CLAUDE_ARGS`.
@@ -228,6 +229,7 @@ Tests run against a **throwaway server on port 7710**. Never point tests at 1984
 ```sh
 tests/test-server &                       # fresh /tmp/mute-test.XXXXXX state, fake ntfy on 7799, fake ntfy_send → pushed.log, fake vmtop, one broken plugin
 python3 tests/hooks_test.py               # scripted hook transitions + queued reply; no Claude needed
+python3 tests/quiet_test.py              # its own mute on 7721 and the fake ntfy_send: bad times refused, the 17:00–08:00 default, one bound alone, none; a note held in quiet hours, pushed once they end (a restart with other hours)
 python3 tests/notes_test.py               # notes are marked read when their session closes, its question is answered, or their project goes
 python3 tests/pr_notes_test.py            # a PR watched by three projects: one note per change (canned PRs), each project still logs it
 python3 tests/worktree_test.py            # New worktree on throwaway repos: new, origin's and refused branches; removal refused with a session or changes, not for build/; Close and Discard, the Worktrees list, sizes, a folder gone, Prune, a submodule
