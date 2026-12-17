@@ -1,7 +1,7 @@
 """What a session runs, shown before its name on the throwaway mute (tests/test-server, port 7710):
-$ for a shell, a sparkle for an agent, in its state's colour, in the Explorer, a project page's
+>_ (a terminal) for a shell, a sparkle for an agent, in its state's colour, in the Explorer, a project page's
 Sessions card, the terminal's bar, the jump list and on a phone. A shell where Claude starts
-(SessionStart) shows the sparkle, and the $ again once Claude ends (SessionEnd).
+(SessionStart) shows the sparkle, and the terminal again once Claude ends (SessionEnd).
 Chromium by default, or the browser named second. Screenshots go to OUT.
 
     uv run --no-project --with playwright==1.63.0 python -I tests/kinds_ui.py /tmp/shots [firefox]
@@ -43,12 +43,12 @@ def launch(pw):
 
 
 def kind(page, sel):
-    """The symbol in sel: ('shell', '$'), ('agent', 'svg'), or None when it isn't there."""
+    """The symbol in sel: ['shell', 'prompt', …], ['agent', 'sparkle', …], or None when it isn't there."""
     return page.evaluate("""sel => {
       const k = document.querySelector(sel + ' .kico');
       if (!k) return null;
       return [k.classList.contains('agent') ? 'agent' : k.classList.contains('shell') ? 'shell' : '?',
-              k.querySelector('svg') ? 'svg' : k.textContent, [...k.classList].join(' '), getComputedStyle(k).color];
+              k.querySelector('svg rect') ? 'prompt' : k.querySelector('svg path') ? 'sparkle' : k.textContent, [...k.classList].join(' '), getComputedStyle(k).color];
     }""", sel)
 
 
@@ -79,19 +79,19 @@ try:
 
         tree_sh, tree_ag = f'#side .trow.sess[data-sid="{sh}"]', f'#side .trow.sess[data-sid="{ag}"]'
         k = kind(page, tree_sh)
-        check("Explorer: a shell shows $", k and k[:2] == ["shell", "$"], k)
+        check("Explorer: a shell shows the terminal", k and k[:2] == ["shell", "prompt"], k)
         k = kind(page, tree_ag)
-        check("Explorer: a Claude shows the sparkle", k and k[:2] == ["agent", "svg"], k)
+        check("Explorer: a Claude shows the sparkle", k and k[:2] == ["agent", "sparkle"], k)
         check("Explorer: the sparkle has its state's colour (done)", k and "done" in k[2].split(), k)
         check("Explorer: no dot left on session rows", page.locator("#side .trow.sess .dot").count() == 0)
         ks, ka = kind(page, tree_sh), kind(page, tree_ag)
-        check("a shell's $ and a finished Claude's sparkle differ in colour", ks and ka and ks[3] != ka[3], (ks, ka))
+        check("a shell's terminal and a finished Claude's sparkle differ in colour", ks and ka and ks[3] != ka[3], (ks, ka))
 
         card_sh, card_ag = f'#view .srow[data-sid="{sh}"]', f'#view .srow[data-sid="{ag}"]'
         k = kind(page, card_sh)
-        check("Sessions card: a shell shows $", k and k[:2] == ["shell", "$"], k)
+        check("Sessions card: a shell shows the terminal", k and k[:2] == ["shell", "prompt"], k)
         k = kind(page, card_ag)
-        check("Sessions card: a Claude shows the sparkle", k and k[:2] == ["agent", "svg"], k)
+        check("Sessions card: a Claude shows the sparkle", k and k[:2] == ["agent", "sparkle"], k)
         page.screenshot(path=f"{OUT}/kinds-project.png")
 
         # Claude starts in the shell, then ends: the symbol follows.
@@ -101,18 +101,18 @@ try:
         call("POST", f"/api/hook/{sh}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
         check("working: the sparkle takes the working colour", wait_kind(page, tree_sh, "work"))
         call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionEnd", "reason": "prompt_input_exit"})
-        check("Claude ended: back to $", wait_kind(page, tree_sh, "shell"))
+        check("Claude ended: back to the terminal", wait_kind(page, tree_sh, "shell"))
         check("…on the Sessions card too", wait_kind(page, card_sh, "shell"))
 
         # The terminal's bar.
         page.goto(f"{BASE}/#/project/{pid}/{ag}")
         page.wait_for_selector("#view .thead")
         k = kind(page, "#view .thead")
-        check("terminal bar: a Claude's sparkle before its name", k and k[:2] == ["agent", "svg"], k)
+        check("terminal bar: a Claude's sparkle before its name", k and k[:2] == ["agent", "sparkle"], k)
         check("terminal bar: the symbol comes right before the name",
               page.evaluate("() => document.querySelector('#view .thead .kico')?.nextElementSibling?.tagName") == "B")
         page.goto(f"{BASE}/#/project/{pid}/{sh}")
-        check("terminal bar: a shell's $", wait_kind(page, "#view .thead", "shell"))
+        check("terminal bar: a shell's terminal", wait_kind(page, "#view .thead", "shell"))
         page.screenshot(path=f"{OUT}/kinds-terminal.png")
 
         # The jump list.
@@ -125,7 +125,7 @@ try:
         rows = page.evaluate("""() => [...document.querySelectorAll('.palette li a')].map(a => [a.querySelector(':scope > span:not(.kico)').firstChild.textContent.trim(),
             a.querySelector('.kico.agent') ? 'agent' : a.querySelector('.kico.shell') ? 'shell' : 'none'])""")
         got = dict(rows)
-        check("jump list: $ for the shell, the sparkle for the Claude", got.get("k-shell") == "shell" and got.get("k-claude") == "agent", rows)
+        check("jump list: the terminal for the shell, the sparkle for the Claude", got.get("k-shell") == "shell" and got.get("k-claude") == "agent", rows)
         page.screenshot(path=f"{OUT}/kinds-jump.png")
         page.keyboard.press("Escape")
         check("no page errors", not errors, errors)
@@ -135,7 +135,7 @@ try:
         phone.goto(f"{BASE}/#/projects")
         phone.wait_for_selector(f'.trow.sess[data-sid="{ag}"]')
         k1, k2 = kind(phone, f'.trow.sess[data-sid="{sh}"]'), kind(phone, f'.trow.sess[data-sid="{ag}"]')
-        check("phone: $ and the sparkle", k1 and k2 and k1[0] == "shell" and k2[0] == "agent", (k1, k2))
+        check("phone: the terminal and the sparkle", k1 and k2 and k1[:2] == ["shell", "prompt"] and k2[:2] == ["agent", "sparkle"], (k1, k2))
         phone.screenshot(path=f"{OUT}/kinds-phone.png")
         browser.close()
 finally:

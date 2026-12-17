@@ -783,12 +783,13 @@ function projectRow(p, depth) {
 }
 
 // What a session runs, as the symbol before its name, where a dot was (asked for on 2026-12-17:
-// shells and agents looked alike): $ for a shell, a sparkle for an agent (Claude, opencode, …),
-// in its state's colour. It follows what runs now: a shell where Claude starts shows the
-// sparkle until Claude exits.
+// shells and agents looked alike): a terminal (>_ in a box, New shell's icon) for a shell, a
+// sparkle for an agent (Claude, opencode, …), in its state's colour. It follows what runs now: a
+// shell where Claude starts shows the sparkle until Claude exits.
+const PROMPT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 9 3 3-3 3"/><path d="M12 15h5"/></svg>';
 const SPARKLE = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0C6.6 3.6 8.4 5.4 12 6C8.4 6.6 6.6 8.4 6 12C5.4 8.4 3.6 6.6 0 6C3.6 5.4 5.4 3.6 6 0Z" fill="currentColor"/></svg>';
 function kindIcon(s) {
-  return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}">${s.agent ? SPARKLE : '$'}</span>`;
+  return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}">${s.agent ? SPARKLE : PROMPT}</span>`;
 }
 
 function sessionLeaf(s, depth) {

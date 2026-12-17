@@ -176,9 +176,8 @@ h1 .chip.pr { margin-left: 6px; }
 .dot.done { background: var(--done); } .dot.park { background: var(--park); }
 .dot.work { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
-/* A session's symbol, where its dot was: $ for a shell, a sparkle for an agent, in its state's colour. */
-.kico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; height: 14px; color: var(--park); }
-.kico.shell { font: 700 12.5px/1 var(--mono); }
+/* A session's symbol, where its dot was: >_ for a shell, a sparkle for an agent, in its state's colour. */
+.kico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 13px; height: 14px; color: var(--park); }
 .kico svg { display: block; }
 .kico.needs { color: var(--needs); } .kico.work { color: var(--work); } .kico.wait { color: var(--wait); } .kico.done { color: var(--done); }
 .kico.work { animation: pulse 1.6s ease-in-out infinite; }
@@ -344,7 +343,7 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .srow .r1 { display: flex; gap: 8px; align-items: center; }
 .srow .lbl { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .a { font-size: 12px; color: var(--muted); }
-.srow .r2 { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 20px; }
+.srow .r2 { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 21px; }
 .srow[draggable="true"] { cursor: grab; }
 .card .rows { margin: 0 -16px; }
 
