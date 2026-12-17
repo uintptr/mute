@@ -1,8 +1,27 @@
 # mute
 
-One browser page for many Claude Code, opencode and Codex sessions. It shows which sessions need you, which are working, and which are waiting on something outside (CI, a review, a person). Projects group the sessions for one piece of work and follow its pull request on GitHub.
+An IDE for LLM sessions. mute runs many Claude Code, opencode and Codex sessions at once, in one browser page laid out like VS Code or Zed: an Explorer on the left with your projects and the sessions working on them, the session or project you picked in the main area, and a status bar that counts what needs you. Where an editor has files, mute has sessions, and each one says where it stands: it needs you (a permission, a question, a plan to approve), it is working, it is waiting on something outside (CI, a review, a person), or it finished and has something for you to review.
 
-The shells are real terminals held by `dtach`, as in webterm. They outlive the server and the browser, and the full xterm.js terminal is one click away. The rest of the page is built from what the agents report.
+![The projects overview: the Explorer on the left, with projects, sub-projects and their sessions, each with a dot for its state; the projects' cards on the right, with their pull requests; the status bar counting what needs you](docs/projects.png)
+
+Projects group the sessions for one piece of work and follow its pull request on GitHub. The shells are real terminals held by `dtach`, as in webterm. They outlive the server and the browser, and the full xterm.js terminal is one click away. The rest of the page is built from what the agents report.
+
+## What it does
+
+- **An IDE layout, in the browser**: an activity bar, an Explorer you can resize, fold or hide, the session or project you picked in the main area, a status bar, and `Ctrl K` to jump to anything. A session opens inside its project's page, under the project's pull request. On a phone, the Inbox and a list. See [The page](#the-page).
+- **Who needs you, at a glance.** The dot by each session, the status bar, the tab's title and its icon all show what needs you, what is working and what is waiting. Claude reports through its hooks; opencode and Codex are read from the terminal. See [How it knows what an agent is doing](#how-it-knows-what-an-agent-is-doing).
+- **Answers without the terminal.** Permissions, questions (several at once, too) and plans show in the Inbox with what the agent said before asking, and in a bar under its terminal: allow, deny, pick an answer or reply in your own words. See [Answering from the page](#answering-from-the-page).
+- **Projects that follow their pull request**: its status, its checks and the log of a failing one, the branch's latest build, and how far along it is, from Plan to Merged. A change can wake the agent. Projects nest, and New worktree gives a branch its own folder. See [Projects](#projects).
+- **Sessions that last.** They outlive the server and the browser, and come back after the computer restarts, Claude resumed in its conversation. An earlier Claude conversation can be carried on in mute. See [Run it](#run-it) and [Carrying on an earlier Claude conversation](#carrying-on-an-earlier-claude-conversation).
+- **Other computers**, over SSH, the way VS Code's Remote-SSH works: nothing to install there by hand, and their sessions in the same Explorer, Inbox and bell. See [Other computers](#other-computers).
+- **A bell** for notes from agents, from mute and from ntfy, pushed to your phone when left unread. See [Notifications](#notifications).
+- **Plugins** for what not everyone needs: a Slack view and a VMs view so far. See [Plugins](#plugins).
+
+A permission answered from the Inbox: the agent carries on in its project's page, pushes, and its pull request turns ready for review.
+
+![A session asks to run its tests; Allow in the Inbox; the agent carries on in its project's page and finishes](docs/demo.gif)
+
+The pictures show made-up projects (see [Files](#files)).
 
 ## Run it
 
@@ -70,20 +89,6 @@ loginctl enable-linger $USER       # start at boot, and keep running while logge
 - `KillMode=process` stops only the server, as webterm's unit does, which is how the sessions outlive it (systemd logs that their processes "remain running").
 - The unit sets what the user manager leaves out and a terminal gives its shells: `~/.local/bin` in `PATH` (for uv, `ntfy_send` and Claude), a limit of 524288 open files instead of 1024, and `SSH_AUTH_SOCK` pointing to ubw's agent, for what the server runs itself (SSH to other computers, `git fetch`, the VMs plugin's SSH).
 
-The Folder fields (new project, new session, project settings, and the folder at the top of a project's page) complete what you type, the way Tab does in a shell: a list under the field shows the folders whose path starts with it, each ending in `/` so you can go on into it. ↓ and ↑ pick one, Enter or a click takes it, Tab takes the only one (or what they all start with), and Escape closes the list. A path without `/` or `~` at the start is taken as under the home folder; hidden folders show once you type the dot. Clicked while empty (or with ↓), a field lists the folders in your home folder.
-
-`[projects] default_folder` is where a shell or session with no folder of its own starts (instead of the home folder), and what New project's Folder field starts with.
-
-A project with a GitHub repo follows the pull request of its branch (or the one set in Project settings). Its status shows as GitHub words it — Draft, Ready for review, Approved, Changes requested, Merged or Closed — next to the project's name, on its card, in the strip at the top of its page and in the status bar; a change of status goes to the project's log and the bell. When several projects follow the same pull request (two checkouts on its branch, or projects sharing a folder), a change is one note in the bell; each project's log still has it.
-
-The top of a project's page says where it works: its folder (double-click to change it), its GitHub repo (a link), and its branch. When other projects use the same folder or follow the same pull request, it ends with "also:" and their names, each a link; hovering one says which it shares.
-
-Folders in your home folder are shown without `~/` (`lc_sensor`, `.Misc/mute`), the home folder itself as `~`, and any other folder in full (`/tmp/build`); on another computer, its own home folder counts. Folder boxes still show and take `~/`.
-
-The strip also shows the branch's latest build: the newest run started by hand on that branch (Run workflow on GitHub, or `gh workflow run`), with or without a PR. It gives the workflow and run number (a link to it), whether it passed, failed, was cancelled or is still running, when it finished and how long it took (or when it started), and the commit it built, followed by the folder's own ("the folder is at …") when the folder has moved on since. A failed one has a Log button, like failing checks. A build is only shown: it sends no note, writes nothing in the log and never wakes the agent. `main` and `master` show none, as they show no PR.
-
-A project's folder can be set or changed later from its page: double-click the end of the path at the top ("no folder" when there is none; one tap on a phone), type or pick a folder, and press Enter. Escape cancels; an empty box takes the folder away. Project settings has the same field.
-
 ## The page
 
 On a wide screen, mute is laid out like an IDE:
@@ -91,9 +96,17 @@ On a wide screen, mute is laid out like an IDE:
 - the main area shows the selected item, a project or a terminal. A session of a project opens inside the project's page, from the Explorer or the page itself: the terminal takes the page's main column, down to the bottom of the screen, under the project's strip: its PR and checks, Wake, Check now, the branch's latest build, and a line to tell the agent what to do next. The project's sessions, log and plan step aside until Hide brings them back; Full screen gives the terminal the whole main area, and Exit full screen, in the terminal's top bar, puts it back in the project's page. A session put in full screen stays so: the Explorer and every other link open it full screen, after a reload too, until its Exit full screen (remembered per browser). On a phone, a terminal always has the screen to itself;
 - a status bar at the bottom counts what needs you, what is working and what is waiting. "Need you" and "to review" open the Inbox, a page with its list beside the item it shows (also `g i`, or Alt+Shift+I in a terminal); working and waiting open the Explorer, where every session is, with its state as the dot by its name.
 
+![A Claude session open inside its project's page: the project's pull request, checks and latest build at the top, the terminal under them, and the permission it asks for in a bar under the terminal](docs/session.png)
+
 On a wide screen, mute opens on the projects (the Explorer and the projects overview); the mute name in the top bar goes back there.
 
 On a phone, mute opens on the Inbox, and the bottom bar has Inbox, Projects (the Explorer, every session included) and the plugins' tabs. A terminal's ← goes back to its project.
+
+<p>
+<img src="docs/phone-inbox.png" width="260" alt="The Inbox on a phone: two decisions, one turn to review, and the sessions working or waiting">
+<img src="docs/phone-question.png" width="260" alt="A question from Claude on a phone, with what it said before asking and its three answers">
+<img src="docs/phone-projects.png" width="260" alt="Projects on a phone: the Explorer, with every session">
+</p>
 
 **+ New shell**, in the top bar, starts a shell in one click and opens its terminal, as webterm's + did. `Alt+Shift+T` does the same, in a terminal or anywhere else except a text box. It starts next to what is on screen:
 - on a project's page, or in the terminal of a session that is in a project: in that project and its folder (a sub-project without a folder of its own: its parent's);
@@ -122,6 +135,51 @@ Double-click a name in the Explorer, or press F2 on it, to rename it. Right-clic
 
 Right-click a session, in the Explorer or in a project page's Sessions, for Rename, Waiting on… and Park (or Back, once it is parked or waiting), and Close….
 
+### Keys
+
+`?` lists them all. The ones used most:
+
+| Key | |
+|---|---|
+| `Ctrl K` or `/` | jump to a session or project |
+| `g i`, `g p` | the Inbox, the projects |
+| `n` | New session… |
+| `Alt ⇧ T` | a new shell, next to what is on screen |
+| `Alt ⇧ F` | the side panel, on or off |
+| `b` | the notifications |
+| `j`, `k` | the next or previous item in the Inbox |
+| `a`, `⇧ A`, `d` | allow, always allow, deny |
+| `1` – `9` | pick an answer |
+| `s`, `e`, `o`, `r` | snooze it 10 minutes, mark a finished turn seen, open its terminal, write a reply |
+| `F2` | rename what is picked in the Explorer |
+
+A terminal keeps plain keys (and `Ctrl K`) for itself; there, `Alt ⇧ I` opens the Inbox, `Alt ⇧ P` the Explorer, `Alt ⇧ J` the next session that needs you, `Alt ⇧ K` jumps, and `Alt ⇧ B` opens the notifications.
+
+## Projects
+
+![A project's page: where it works (a worktree of another project's repo), its approved pull request and its checks, and its session waiting on CI](docs/project.png)
+
+A project is one piece of work: a name, a folder if it has one, and the sessions working on it. Its page shows where it works, its status, and how far along it is, on a track from Plan through Build, PR open, CI and Review to Merged. Under that, a strip watches GitHub for you:
+- the pull request and its checks: the passing ones fold into one line; a failing one has a Log button, which shows the end of the failed job's log;
+- Check now, rather than waiting for the next check (every minute; `--gh-poll`);
+- Wake the agent when CI or review changes: ticked, a change is typed into the project's idle Claude sessions as their next prompt (`[mute] CI failed on PR #482: lint. Carry on from there.`);
+- the branch's latest build (below);
+- a line to tell the agent what to do next, kept until its current step ends.
+
+A project with a GitHub repo follows the pull request of its branch (or the one set in Project settings). Its status shows as GitHub words it — Draft, Ready for review, Approved, Changes requested, Merged or Closed — next to the project's name, on its card, in the strip at the top of its page and in the status bar; a change of status goes to the project's log and the bell. When several projects follow the same pull request (two checkouts on its branch, or projects sharing a folder), a change is one note in the bell; each project's log still has it.
+
+The strip also shows the branch's latest build: the newest run started by hand on that branch (Run workflow on GitHub, or `gh workflow run`), with or without a PR. It gives the workflow and run number (a link to it), whether it passed, failed, was cancelled or is still running, when it finished and how long it took (or when it started), and the commit it built, followed by the folder's own ("the folder is at …") when the folder has moved on since. A failed one has a Log button, like failing checks. A build is only shown: it sends no note, writes nothing in the log and never wakes the agent. `main` and `master` show none, as they show no PR.
+
+The top of a project's page says where it works: its folder (double-click to change it), its GitHub repo (a link), and its branch. When other projects use the same folder or follow the same pull request, it ends with "also:" and their names, each a link; hovering one says which it shares.
+
+A project's folder can be set or changed later from its page: double-click the end of the path at the top ("no folder" when there is none; one tap on a phone), type or pick a folder, and press Enter. Escape cancels; an empty box takes the folder away. Project settings has the same field.
+
+Folders in your home folder are shown without `~/` (`lc_sensor`, `.Misc/mute`), the home folder itself as `~`, and any other folder in full (`/tmp/build`); on another computer, its own home folder counts. Folder boxes still show and take `~/`.
+
+The Folder fields (new project, new session, project settings, and the folder at the top of a project's page) complete what you type, the way Tab does in a shell: a list under the field shows the folders whose path starts with it, each ending in `/` so you can go on into it. ↓ and ↑ pick one, Enter or a click takes it, Tab takes the only one (or what they all start with), and Escape closes the list. A path without `/` or `~` at the start is taken as under the home folder; hidden folders show once you type the dot. Clicked while empty (or with ↓), a field lists the folders in your home folder.
+
+`[projects] default_folder` is where a shell or session with no folder of its own starts (instead of the home folder), and what New project's Folder field starts with.
+
 **Worktrees: one folder per branch.** To work on several branches of one repo at once without keeping copies of it, use **New worktree** on a project whose folder is a git repo (on its page, or in its right-click menu). Type a branch, or pick one from the list:
 - one of your local branches;
 - one of origin's, checked out tracking it;
@@ -137,7 +195,7 @@ A sub-project can leave its folder empty, and New sub-project leaves it empty to
 
 A project's row is its folder and name only; what it waits on is in the row's tooltip and on its page. A project's folder is blue, or its colour when it has one: filled while it is closed, an outline once it is opened in the Explorer. A sub-project without a colour of its own shows its parent's, filled lighter. A dot in the folder's corner shows when the project waits on you, an agent or someone else. The blue is `--folder` at the top of `static/app.css`. The project dialogs have the same colour choices.
 
-### Carrying on an earlier Claude conversation
+## Carrying on an earlier Claude conversation
 
 In New session, with Claude picked, the Conversation list holds your Claude conversations from the last 30 days, newest first (the 80 most recent). Each shows its title, folder and age. When the dialog's folder is set, as from a project, that folder's conversations come first.
 
@@ -218,12 +276,18 @@ Computers added from the page are kept in `state/hosts.json`. Two mutes (a test 
 
 Permission prompts, questions and plan approvals show in the Inbox together with what the agent said before asking, and in a bar under the agent's terminal. Answering types the same keys you would, and only once the prompt is actually on screen. When Claude asks several questions at once, the page shows them one at a time ("Question 2 of 3"), follows the terminal when you answer there instead, and ends with the review of your answers and Submit answers. A question that takes several answers has boxes to tick, then Next. You can also send a reply. If the agent is working, the reply is queued and typed in when its turn ends.
 
+![The Inbox: decisions waiting on you (a question, a permission), a finished turn to review, and Claude's question open beside them with its three answers](docs/inbox.png)
+
+An item can also be snoozed for 10 minutes, and a finished turn marked seen once you have looked; typing into its terminal does that too.
+
 ## Notifications
 
 The bell collects:
 - notes from agents (`mute-notify "tests are green" -t "Release 2.4" -u <link>`);
 - notes from mute itself ("X is waiting on you", CI and review changes);
 - messages from the ntfy topics you subscribe to.
+
+![The bell open: a note from mute (CI passed on a pull request) and one from an agent (a docs preview is up), each with its link](docs/bell.png)
 
 A note still unread after a few minutes is pushed to your phone through `ntfy_send`. Mute tags these pushes so it does not read them back.
 
@@ -300,4 +364,11 @@ The server logs to `state/mute.log` (rotated at 5 MB, three old files kept) and 
 - `plugins/`: plugins, each loaded only when the config names it; `plugins/vms` is the VMs view, `plugins/slack` the Slack one.
 - `services/`: running mute as a service. `install.py` installs one from the templates: `launchd/ca.uintptr.mute.plist` (the macOS LaunchAgent) with `launchd/run`, which it starts, and `systemd/mute.service` (the Linux user service).
 - `tests/`: a throwaway test server (port 7710, fake ntfy, fake vmtop, fake ssh), a throwaway Linux computer in Docker (`linux-box`), and the scripts that drive them; see `CLAUDE.md`.
+- `docs/`: this page's pictures. `tests/readme_shots.py` takes them again, after a change to the page:
+
+  ```sh
+  uv run --no-project --with playwright==1.63.0 --with pillow python -I tests/readme_shots.py
+  ```
+
+  It runs a mute of its own (port 7718) with a made-up home folder, made-up repos and pull requests (its `gh` answers for them and nothing else), and made-up agents that report through mute's real hooks. Nothing from your own home folder, sessions or GitHub shows. The GIF is a real click on Allow, typed into one of those agents.
 - `plan.md`: what is done, what is blocked, what is next.
