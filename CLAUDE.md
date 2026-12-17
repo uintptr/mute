@@ -5,7 +5,7 @@ A browser page for running many Claude Code / opencode / Codex sessions at once.
 - track more projects than tabs allow;
 - work from anywhere in a browser.
 
-User guide: `README.md`. The to-do list is `plan.md`: tick items there as they get done, and write blockers there instead of stopping.
+User guide: `docs/guide.md`; `README.md` is the short version, around the pictures in `docs/`. A new feature goes in the guide, and in the README only if it changes what mute is about. The to-do list is `plan.md`: tick items there as they get done, and write blockers there instead of stopping.
 
 ## Where things stand
 
@@ -225,6 +225,7 @@ uv run --no-project --with playwright==1.63.0 python -I tests/reorder_ui.py /tmp
 python3 tests/folders_test.py             # a sub-project without a folder starts its sessions in its parent's, and follows it
 python3 tests/populate.py > /tmp/ids.json # made-up sessions/projects (cli/cli PR read-only via gh)
 uv run --no-project --with playwright==1.63.0 python tests/shots.py /tmp/ids.json /tmp/shots   # desktop + phone screenshots
+uv run --no-project --with playwright==1.63.0 --with pillow python -I tests/readme_shots.py [OUT]   # the README's pictures and GIF into docs/: its own mute on 7718, a made-up home folder, repos, PRs (its own gh, no network) and agents (demo-agent, real hooks)
 python3 tests/claude_live.py [deny]       # real Claude (Haiku): question + permission answered from the API
 python3 tests/questions_live.py           # real Claude (Haiku): three questions at once (a choice, own words, boxes, the review), then one multiple-choice alone
 uv run --no-project --with playwright==1.63.0 python -I tests/questions_ui.py /tmp/shots [firefox]   # the same three questions from the bar under the terminal (Haiku)
@@ -247,7 +248,7 @@ tests/linux-box down                      # after stopping that mute
 ```
 
 - Close test sessions through the API (`DELETE /api/sessions/<id>`) before stopping the server. dtach sessions outlive the server.
-- After UI changes, take the screenshots and look at them: the desktop ones and the 390 px phone ones.
+- After UI changes, take the screenshots and look at them: the desktop ones and the 390 px phone ones. When the change shows in the README's pictures, run `tests/readme_shots.py` too and look at what it wrote in `docs/` (the GIF's frames as well) before keeping it. Nothing real may show in them: no real home folder, user, repo or session (the computer's own name does show, at the top left).
 - `claude_live.py` uses `--setting-sources project,local --permission-mode default`. That keeps the user's own hooks (question light, guard) from firing, and gets real permission prompts despite the alias.
 - `resume_live.py` makes its conversation in `tests/tmp/` (git-ignored). Inside the repo, Claude already trusts the folder. A new folder elsewhere stops Claude at its trust prompt, so no hooks arrive.
 - The user's browser is Firefox. Playwright's Firefox is installed on the Mac (`playwright install firefox`); run the UI tests in it too when a change is about layout or timing.
