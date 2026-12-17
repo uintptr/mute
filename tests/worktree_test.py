@@ -8,6 +8,10 @@ New worktree makes <repo>-worktrees/<branch> beside the clone and a sub-project 
 branch from origin's default (not tracking it), origin's branch (tracked), refusals. Deleting the
 project can remove the worktree: not while a session runs there or it has changes; ignored build
 output does not count; the branch stays.
+Cleaning up (asked for on 2026-12-17, disk space): the repo's project counts its worktrees and
+lists them (branch, project, what runs there, size once measured); removal closes what runs there
+when asked, discards uncommitted changes only when asked, clears git's record of a folder deleted
+by hand, and removes a worktree with a submodule; Prune forgets folders that are gone.
 """
 import os
 import shutil
@@ -130,6 +134,101 @@ try:
     check("deleting without it keeps the worktree", r.get("id") == two["id"] and os.path.isdir(os.path.join(root, "fix-two")))
     r = call("DELETE", f"/api/projects/{top}?worktree=1")
     check("the main clone is no worktree to remove", r.get("error") == 400 and os.path.isdir(main), r)
+
+    # Cleaning up: what the repo's Worktrees card shows and does.
+    two_dir, hand, gone = os.path.join(root, "fix-two"), os.path.join(root, "hand"), os.path.join(root, "gone")
+    feat_dir = feat["repo"]  # Feature X's, from the start
+    git(main, "worktree", "add", "-q", "-b", "hand", hand)
+    git(main, "worktree", "add", "-q", "-b", "gone", gone)
+    shutil.rmtree(gone)  # deleted by hand: git still lists it
+    call("POST", f"/api/projects/{top}/refresh")
+    check("the repo's project counts its worktrees", view(top).get("worktrees") == 4, view(top).get("worktrees"))
+    lst = call("GET", f"/api/projects/{top}/worktrees")
+    by = {e["path"]: e for e in lst} if isinstance(lst, list) else {}
+    check("the list has each one, its branch, no project, the gone one marked",
+          set(by) == {feat_dir, two_dir, hand, gone} and by[feat_dir]["project"] == feat["id"]
+          and by[hand]["branch"] == "hand" and by[hand]["project"] == ""
+          and by[hand]["exists"] and not by[gone]["exists"] and by[gone]["prunable"], lst)
+    r = call("GET", f"/api/projects/{top}/worktrees/size?path={hand}")
+    check("its size, measured", isinstance(r.get("size"), int) and r["size"] > 0, r)
+    check("…and kept for the list", next(e for e in call("GET", f"/api/projects/{top}/worktrees") if e["path"] == hand)["size"] == r.get("size"))
+    r = call("GET", f"/api/projects/{top}/worktrees/size?path={main}")
+    check("the main clone is not one of them", r.get("error") == 404, r)
+    r = call("GET", f"/api/projects/{top}/worktrees/info?path=/etc")
+    check("nor a folder elsewhere", r.get("error") == 404, r)
+
+    sid = call("POST", "/api/sessions", {"project": top, "name": "hand shell", "cwd": hand, "command": "sleep 100000"})["id"]
+    sessions.append(sid)
+    time.sleep(0.5)
+    with open(os.path.join(hand, "README"), "a") as f:
+        f.write("changed\n")
+    with open(os.path.join(hand, "new.txt"), "w") as f:
+        f.write("new\n")
+    r = call("GET", f"/api/projects/{top}/worktrees/info?path={hand}")
+    check("what removing it does: the session in it, two changes",
+          r.get("inside") == ["hand shell"] and r.get("changes") == 2 and len(r.get("sample", [])) == 2 and r.get("exists"), r)
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": hand})
+    check("refused while a session runs in it", r.get("error") == 409 and "hand shell" in r.get("text", "") and os.path.isdir(hand), r)
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": hand, "close": True})
+    check("closing it, still refused for the changes, and the session left running",
+          r.get("error") == 409 and "uncommitted" in r.get("text", "") and os.path.isdir(hand)
+          and any(x["id"] == sid for x in call("GET", "/api/state")["sessions"]), r)
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": hand, "close": True, "discard": True})
+    check("with Discard them: removed, the session closed, the changes counted",
+          r.get("closed") == ["hand shell"] and r.get("discarded") == 2 and r.get("freed") and not os.path.exists(hand), r)
+    time.sleep(1)
+    check("…the session is gone", not any(x["id"] == sid for x in call("GET", "/api/state")["sessions"]))
+    sessions.remove(sid)
+    check("…the branch stays", git(main, "rev-parse", "--verify", "--quiet", "refs/heads/hand", ok=False) != "")
+
+    three = call("POST", f"/api/projects/{top}/worktree", {"branch": "fix/three"})
+    made.append(three.get("id"))
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": three.get("repo")})
+    check("one a project works in is refused from the list", r.get("error") == 409 and "fix/three" in r.get("text", ""), r)
+    sid = call("POST", "/api/sessions", {"project": three["id"], "name": "three shell", "cwd": three["repo"], "command": "sleep 100000"})["id"]
+    sessions.append(sid)
+    time.sleep(0.5)
+    r = call("DELETE", f"/api/projects/{three['id']}?worktree=1&close=1")
+    check("Delete project closes what runs in its worktree, and says what it did",
+          r.get("id") == three["id"] and r.get("worktree", {}).get("closed") == ["three shell"]
+          and not os.path.exists(three["repo"]) and not view(three["id"]), r)
+    made.remove(three["id"])
+    sessions.remove(sid)
+
+    r = call("POST", f"/api/projects/{top}/worktrees/prune")
+    check("Prune forgets the folder deleted by hand", r.get("pruned") == [gone] and gone not in git(main, "worktree", "list"), r)
+
+    four = call("POST", f"/api/projects/{top}/worktree", {"branch": "fix/four"})
+    made.append(four.get("id"))
+    shutil.rmtree(four["repo"])
+    call("POST", f"/api/projects/{four['id']}/refresh")
+    check("a worktree whose folder was deleted by hand stays one", view(four["id"]).get("worktree_of") == main, view(four["id"]))
+    r = call("DELETE", f"/api/projects/{four['id']}?worktree=1&close=1")
+    check("its Delete clears git's record of it", r.get("worktree", {}).get("gone") is True
+          and four["repo"] not in git(main, "worktree", "list"), r)
+    made.remove(four["id"])
+
+
+    # A worktree with a submodule: git removes it only with --force; mute does when it is clean.
+    sub = os.path.join(base, "sub.git")
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", sub], check=True)
+    subseed = os.path.join(base, "subseed")
+    subprocess.run(["git", "clone", "-q", sub, subseed], check=True, capture_output=True)
+    git(subseed, "commit", "-q", "--allow-empty", "-m", "sub")
+    git(subseed, "push", "-q", "origin", "HEAD:master")
+    withsub = os.path.join(root, "with-sub")
+    git(main, "worktree", "add", "-q", "-b", "with-sub", withsub)
+    git(withsub, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+    git(withsub, "commit", "-q", "-m", "a submodule")
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": withsub})
+    check("a clean worktree with a submodule is removed", r.get("folder") == withsub and not os.path.exists(withsub), r)
+    r = call("POST", f"/api/projects/{top}/worktrees/remove", {"path": two_dir})
+    check("one more removed from the list", r.get("folder") == two_dir and not os.path.exists(two_dir), r)
+    r = call("DELETE", f"/api/projects/{feat['id']}?worktree=1&close=1")
+    made.remove(feat["id"])
+    check("the last one, with its project: the -worktrees folder goes too", r.get("id") == feat["id"] and not os.path.exists(root), r)
+    call("POST", f"/api/projects/{top}/refresh")
+    check("the repo's project counts none now", view(top).get("worktrees") == 0, view(top).get("worktrees"))
 finally:
     for s in sessions:
         call("DELETE", f"/api/sessions/{s}")

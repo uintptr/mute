@@ -459,6 +459,8 @@ dialog pre.code { max-height: 60vh; }
 .pico .ico { display: block; }
 .pico.closed svg path { fill: currentColor; }
 .pico.closed.inherited svg path { fill: color-mix(in srgb, currentColor 45%, transparent); }
+/* A worktree's folder: its branch drawn when outlined, cut out of the fill when filled. */
+.pico.closed svg path.br { fill: none; stroke: none; }
 .pico .sdot { position: absolute; right: -3px; bottom: -2px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--panel); }
 .trow.proj.colored { background-color: color-mix(in srgb, var(--pc) 9%, transparent); }
 .trow.proj.colored:hover { background-color: color-mix(in srgb, var(--pc) 15%, var(--panel2)); }
@@ -495,3 +497,17 @@ dialog pre.code { max-height: 60vh; }
 .menu button[role=menuitem] kbd { margin-left: auto; }
 .menu button[role=menuitem].danger { color: var(--bad); }
 .menu button[role=menuitem].danger:hover, .menu button[role=menuitem].danger:focus-visible { background: var(--bad-bg); }
+
+/* The repo's Worktrees card, and what removing one does (asked for on 2026-12-17: disk space). */
+.wtrows { display: flex; flex-direction: column; }
+.wtrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.wtrow .wtb { display: flex; flex-direction: column; min-width: 12ch; flex: 1; }
+.wtrow .wtb .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtrow .wtsize { min-width: 9ch; text-align: right; font-variant-numeric: tabular-nums; }
+.note.warn { color: var(--needs); }
+.note.bad { color: var(--bad); }
+.wtinfo { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 4px; }
+.wtinfo.off { opacity: .4; }
+.wtinfo .wtchanges { max-height: 120px; font-size: 12px; }
+/* A field set aside, as the Folder of New session once "In a new worktree" is ticked. */
+.field input:disabled, .field select:disabled { opacity: .45; cursor: not-allowed; }

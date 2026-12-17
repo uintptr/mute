@@ -565,6 +565,10 @@ class Session:
         self.need: dict[str, Any] | None = meta.get("need")
         # A bucket set by the person or declared by the agent: waiting | parked.
         self.pin: dict[str, Any] | None = meta.get("pin")
+        if self.pin and self.pin.get("by") == "agent" and OLD_BG_PIN.match(str(self.pin.get("reason") or "")):
+            self.pin = None  # background tasks no longer make it waiting (see Stop)
+        elif self.pin and self.pin.get("by") == "agent" and self.pin.get("reason") == "A scheduled wakeup":
+            self.pin["auto"] = True  # set before "auto" was: cleared by a turn without one
         self.seen: bool = meta.get("seen", True)
         self.snooze: float = meta.get("snooze", 0)
         self.activity: str = meta.get("activity", "")
@@ -893,10 +897,14 @@ class Session:
                 self.last_message = str(ev.get("last_assistant_message") or "")
                 self.activity = ""
                 self.subagents = 0
-                crons, bg = ev.get("session_crons") or [], ev.get("background_tasks") or []
-                if (crons or bg) and not self.pin:
-                    reason = "A scheduled wakeup" if crons else f"{len(bg)} background task(s) running"
-                    self.pin = {"bucket": "waiting", "reason": reason, "by": "agent", "since": now()}
+                # A scheduled wakeup makes it waiting, until a turn ends without one. Background
+                # tasks don't (asked for on 2026-12-17): a dev server or a watch may never end,
+                # and the turn is over all the same.
+                crons = ev.get("session_crons") or []
+                if crons and not self.pin:
+                    self.pin = {"bucket": "waiting", "reason": "A scheduled wakeup", "by": "agent", "auto": True, "since": now()}
+                elif not crons and self.pin and self.pin.get("auto"):
+                    self.pin = None
                 self.set_state("done")
                 self.seen = False
                 first = next((ln for ln in self.last_message.splitlines() if ln.strip()), "Turn finished")
@@ -1140,6 +1148,11 @@ class Session:
             asyncio.ensure_future(self.follow_question())
         Bus.changed()
         return said
+
+
+# What a turn left with background tasks was pinned with until 2026-12-17; such a pin is dropped
+# when the session is read back.
+OLD_BG_PIN = re.compile(r"\d+ background task\(s\) running")
 
 
 def permission_title(tool: str, inp: dict[str, Any]) -> str:
@@ -1624,12 +1637,16 @@ async def poll_project(p: dict[str, Any]) -> None:
         branch, github = await git_info(p["repo"])
         p["branch"] = branch
         p["github"] = p.get("github_set") or github
-        p["worktree_of"] = await main_worktree(p["repo"])
+        gone = not os.path.isdir(p["repo"])
+        # A worktree whose folder went (deleted by hand) stays one: Delete still cleans up git's record of it.
+        p["worktree_of"] = (p.get("worktree_of") or "") if gone else await main_worktree(p["repo"])
         p["repo_real"] = os.path.realpath(p["repo"])  # what a worktree's worktree_of is compared with
+        p["worktrees"] = 0 if gone or p["worktree_of"] else await count_worktrees(p["repo"])  # a main clone's
     else:  # no folder (or no longer one): nothing to read a branch from
         p["branch"] = ""
         p["github"] = p.get("github_set") or ""
         p["worktree_of"] = p["repo_real"] = ""
+        p["worktrees"] = 0
     await poll_pr(p)
     await poll_build(p)
 
@@ -1862,28 +1879,240 @@ async def api_project_worktree(request: web.Request) -> web.Response:
     return web.json_response(view)
 
 
-async def remove_worktree(p: dict[str, Any]) -> str:
-    """Remove a project's worktree, refusing while sessions run in it or it has changes."""
-    folder = p.get("repo") or ""
-    main = await main_worktree(folder) if folder and os.path.isdir(folder) else ""
-    if not main:
-        raise web.HTTPBadRequest(text="Its folder is not a git worktree")
-    inside = [s.label() for s in Session.all.values()
-              if not s.closing and (s.cwd == folder or s.cwd.startswith(folder + "/"))]
-    if inside:
-        raise web.HTTPConflict(text=f"Close what runs in its worktree first: {', '.join(inside)}")
-    _, changed, _ = await git(folder, "status", "--porcelain", timeout=60)
-    if changed.strip():
-        n = len(changed.strip().splitlines())
+def worktree_list(out: str) -> list[dict[str, Any]]:
+    """`git worktree list --porcelain`, as dicts: the main clone first."""
+    entries: list[dict[str, Any]] = []
+    e: dict[str, Any] | None = None
+    for line in [*out.splitlines(), ""]:
+        if not line:
+            if e:
+                entries.append(e)
+            e = None
+            continue
+        key, _, value = line.partition(" ")
+        if key == "worktree":
+            e = {"path": value, "branch": "", "head": "", "detached": False, "locked": False, "prunable": ""}
+        elif e is None:
+            continue
+        elif key == "HEAD":
+            e["head"] = value[:12]
+        elif key == "branch":
+            e["branch"] = value.removeprefix("refs/heads/")
+        elif key in ("detached", "locked", "bare"):
+            e[key] = True
+        elif key == "prunable":
+            e["prunable"] = value or "its folder is gone"
+    return entries
+
+
+async def linked_worktrees(main: str) -> list[dict[str, Any]]:
+    """The main clone's linked worktrees (not the clone itself)."""
+    code, out, err = await git(main, "worktree", "list", "--porcelain", timeout=30)
+    if code != 0:
+        raise web.HTTPBadRequest(text=f"git could not list its worktrees: {short(err.strip(), 200)}")
+    return worktree_list(out)[1:]
+
+
+async def count_worktrees(folder: str) -> int:
+    """How many linked worktrees a main clone has; 0 for anything else."""
+    if not os.path.isdir(os.path.join(folder, ".git")):
+        return 0
+    code, out, _ = await git(folder, "worktree", "list", "--porcelain", timeout=30)
+    return max(0, len(worktree_list(out)) - 1) if code == 0 else 0
+
+
+async def recount_worktrees(main: str) -> None:
+    """After a removal or a prune: the count the repo's projects show."""
+    real, n = os.path.realpath(main), await count_worktrees(main)
+    for q in PROJECTS.values():
+        if q.get("repo") and not q.get("worktree_of") and os.path.realpath(q["repo"]) == real:
+            q["worktrees"] = n
+    Bus.changed()
+
+
+async def repo_of(p: dict[str, Any]) -> str:
+    """The main clone of a project's repo, also when it is a worktree whose folder is gone."""
+    if p.get("repo") and not os.path.isdir(p["repo"]) and p.get("worktree_of") and os.path.isdir(p["worktree_of"]):
+        return p["worktree_of"]
+    return await repo_main(p)
+
+
+async def find_worktree(p: dict[str, Any], path: str) -> tuple[str, dict[str, Any]]:
+    """The main clone and the linked worktree at `path`, which must be one of the project's repo's."""
+    main = await repo_of(p)
+    want = os.path.realpath(os.path.expanduser(str(path or "")))
+    for e in await linked_worktrees(main):
+        if os.path.realpath(e["path"]) == want:
+            return main, e
+    raise web.HTTPNotFound(text=f"{tilde(str(path))} is not a worktree of {tilde(main)}")
+
+
+def sessions_inside(folder: str) -> list[Session]:
+    real = os.path.realpath(folder)
+    return [s for s in Session.all.values() if not s.closing and s.cwd
+            and (os.path.realpath(s.cwd) == real or os.path.realpath(s.cwd).startswith(real + os.sep))]
+
+
+def projects_in(folder: str) -> list[dict[str, Any]]:
+    real = os.path.realpath(folder)
+    return [q for q in PROJECTS.values() if q.get("repo") and os.path.realpath(q["repo"]) == real]
+
+
+# What a worktree takes on the disk (asked for on 2026-12-17: some laptops run low), by real
+# path: (when, bytes). du is slow on a big build tree, so it runs when asked and is kept.
+SIZES: dict[str, tuple[float, int]] = {}
+
+
+async def folder_size(path: str) -> int | None:
+    """du -sk, killed after 110 s (another computer's answer must beat the controller's 120)."""
+    try:
+        proc = await asyncio.create_subprocess_exec("du", "-sk", path, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 110)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        return None
+    try:
+        size = int(out.split()[0]) * 1024  # also when du could not read everything: it still adds up the rest
+    except (IndexError, ValueError):
+        return None
+    SIZES[os.path.realpath(path)] = (now(), size)
+    return size
+
+
+async def remove_worktree_at(main: str, folder: str, close: bool = False, discard: bool = False) -> dict[str, Any]:
+    """Remove a linked worktree of `main`; its branch stays. Refused while sessions run in it,
+    unless `close` (they are closed), and while it has uncommitted changes, unless `discard`
+    (asked for on 2026-12-17, an opt-in). A folder already gone (deleted by hand) leaves only
+    git's record of it, which is pruned."""
+    real = os.path.realpath(folder)
+    if not os.path.isdir(folder):
+        await git(main, "worktree", "prune", timeout=60)
+        with contextlib.suppress(OSError):
+            os.rmdir(worktree_root(main))
+        log.info("worktree %s of %s: its folder was gone already; git's record of it pruned", folder, main)
+        return {"folder": folder, "gone": True, "closed": [], "discarded": 0, "freed": None}
+    inside = sessions_inside(folder)
+    if inside and not close:
+        raise web.HTTPConflict(text=f"Close what runs in its worktree first: {', '.join(s.label() for s in inside)}")
+    code, changed, err = await git(folder, "status", "--porcelain", timeout=120)
+    if code != 0:
+        raise web.HTTPConflict(text=f"git could not tell whether it has changes: {short(err.strip(), 300)}")
+    n = len(changed.strip().splitlines()) if changed.strip() else 0
+    if n and not discard:
         raise web.HTTPConflict(text=f"Its worktree has {n} uncommitted change{'s' if n != 1 else ''}: "
-                                    "commit or stash them, or delete the project and keep the worktree")
-    code, _, err = await git(main, "worktree", "remove", folder, timeout=300)
+                                    "commit or stash them, or tick Discard them")
+    closed = [s.label() for s in inside]
+    for s in inside:
+        await s.kill()
+    if inside:
+        await asyncio.sleep(0.5)  # what ran there lets go of it
+    code, _, err = await git(main, "worktree", "remove", *(["--force"] if n else []), folder, timeout=600)
+    if code != 0 and not n and "submodule" in err:
+        # git removes a worktree with submodules only with --force; this one has no changes
+        code, _, err = await git(main, "worktree", "remove", "--force", folder, timeout=600)
     if code != 0:
         raise web.HTTPConflict(text=f"git would not remove it: {short(err.strip(), 300)}")
     with contextlib.suppress(OSError):
         os.rmdir(worktree_root(main))  # the last one: the -worktrees folder goes too
-    log.info("project %s (%s): worktree %s removed", p["id"], p["name"], folder)
-    return folder
+    freed = SIZES.pop(real, (0, None))[1]
+    log.info("worktree %s of %s removed%s%s", folder, main,
+             f", {n} uncommitted change{'s' if n != 1 else ''} discarded" if n else "",
+             f"; closed {', '.join(closed)}" if closed else "")
+    return {"folder": folder, "gone": False, "closed": closed, "discarded": n, "freed": freed}
+
+
+async def remove_worktree(p: dict[str, Any], close: bool = False, discard: bool = False) -> dict[str, Any]:
+    """Remove a project's worktree (Delete project with "Also remove its worktree")."""
+    folder = p.get("repo") or ""
+    main = await repo_of(p) if folder else ""
+    if not main or not any(os.path.realpath(e["path"]) == os.path.realpath(folder) for e in await linked_worktrees(main)):
+        raise web.HTTPBadRequest(text="Its folder is not a git worktree")
+    result = await remove_worktree_at(main, folder, close, discard)
+    log.info("project %s (%s): its worktree removed", p["id"], p["name"])
+    return result
+
+
+async def api_worktrees(request: web.Request) -> web.Response:
+    """Every linked worktree of the project's repo, for the repo's Worktrees card: its branch,
+    the project working there, what runs in it, its size when measured lately. A list, so that
+    another computer's project ids come back as id@host (tag_ids)."""
+    p = get_project(request)
+    main = await repo_of(p)
+    items = []
+    for e in await linked_worktrees(main):
+        exists = os.path.isdir(e["path"])
+        used = projects_in(e["path"])
+        size = SIZES.get(os.path.realpath(e["path"])) if exists else None
+        items.append({**e, "main": main, "exists": exists, "project": used[0]["id"] if used else "",
+                      "running": len(sessions_inside(e["path"])) if exists else 0,
+                      "size": size[1] if size else None, "measured": size[0] if size else None})
+    n = len(items)
+    if not p.get("worktree_of") and p.get("worktrees") != n and os.path.realpath(p.get("repo") or "") == os.path.realpath(main):
+        p["worktrees"] = n
+        Bus.changed()
+    return web.json_response(items)
+
+
+async def api_worktree_info(request: web.Request) -> web.Response:
+    """What removing the worktree at ?path= would do: what runs in it, its uncommitted changes."""
+    p = get_project(request)
+    main, e = await find_worktree(p, request.query.get("path", ""))
+    folder = e["path"]
+    info: dict[str, Any] = {"path": folder, "main": main, "branch": e["branch"], "exists": os.path.isdir(folder),
+                            "inside": [], "changes": 0, "sample": [], "project": "", "size": None}
+    used = projects_in(folder)
+    info["project"] = used[0]["id"] if used else ""
+    if info["exists"]:
+        info["inside"] = [s.label() for s in sessions_inside(folder)]
+        code, changed, _ = await git(folder, "status", "--porcelain", timeout=120)
+        lines = changed.strip().splitlines() if code == 0 and changed.strip() else []
+        info["changes"], info["sample"] = len(lines), [short(x, 120) for x in lines[:6]]
+        size = SIZES.get(os.path.realpath(folder))
+        info["size"] = size[1] if size else None
+    return web.json_response(info)
+
+
+async def api_worktree_size(request: web.Request) -> web.Response:
+    p = get_project(request)
+    _, e = await find_worktree(p, request.query.get("path", ""))
+    size = await folder_size(e["path"]) if os.path.isdir(e["path"]) else 0
+    return web.json_response({"path": e["path"], "size": size})
+
+
+async def api_worktree_remove(request: web.Request) -> web.Response:
+    """Remove a worktree no project works in, from the repo's Worktrees card."""
+    p = get_project(request)
+    body = await body_json(request)
+    main, e = await find_worktree(p, str(body.get("path") or ""))
+    used = projects_in(e["path"])
+    if used:
+        raise web.HTTPConflict(text=f"{used[0]['name']} works there: delete that project, with its worktree")
+    result = await remove_worktree_at(main, e["path"], bool(body.get("close")), bool(body.get("discard")))
+    await recount_worktrees(main)
+    return web.json_response(result)
+
+
+async def api_worktree_prune(request: web.Request) -> web.Response:
+    """Forget the worktrees whose folders are gone (git worktree prune)."""
+    p = get_project(request)
+    main = await repo_of(p)
+    before = [e["path"] for e in await linked_worktrees(main) if e["prunable"]]
+    code, _, err = await git(main, "worktree", "prune", timeout=60)
+    if code != 0:
+        raise web.HTTPConflict(text=f"git worktree prune failed: {short(err.strip(), 300)}")
+    with contextlib.suppress(OSError):
+        os.rmdir(worktree_root(main))
+    after = {e["path"] for e in await linked_worktrees(main)}
+    pruned = [x for x in before if x not in after]
+    log.info("worktrees of %s pruned: %s", main, ", ".join(pruned) or "none")
+    await recount_worktrees(main)
+    return web.json_response({"pruned": pruned})
 
 
 # ---------------------------------------------------------------- plugins
@@ -3819,7 +4048,9 @@ async def api_project_update(request: web.Request) -> web.Response:
 
 async def api_project_delete(request: web.Request) -> web.Response:
     p = get_project(request)
-    removed = await remove_worktree(p) if request.query.get("worktree") == "1" else ""
+    q = request.query
+    result = await remove_worktree(p, q.get("close") == "1", q.get("discard") == "1") if q.get("worktree") == "1" else None
+    removed = result["folder"] if result else ""
     # Its sessions and sub-projects move up a level, into its own parent if it has one.
     up = p.get("parent", "") if p.get("parent", "") in PROJECTS else ""
     for s in project_sessions(p["id"]):
@@ -3832,8 +4063,10 @@ async def api_project_delete(request: web.Request) -> web.Response:
     settle_notes(project=p["id"])
     del PROJECTS[p["id"]]
     log.info("project %s (%s) deleted; its sessions and sub-projects moved up to %s", p["id"], p["name"], up or "the top")
+    if removed and p.get("worktree_of"):
+        await recount_worktrees(p["worktree_of"])
     Bus.changed()
-    return web.json_response({"id": p["id"]})
+    return web.json_response({"id": p["id"], **({"worktree": result} if result else {})})
 
 
 async def api_project_refresh(request: web.Request) -> web.Response:
@@ -4242,6 +4475,11 @@ def main() -> None:
         web.post("/api/projects/{id}/refresh", api_project_refresh),
         web.get("/api/projects/{id}/branches", api_project_branches),
         web.post("/api/projects/{id}/worktree", api_project_worktree),
+        web.get("/api/projects/{id}/worktrees", api_worktrees),
+        web.get("/api/projects/{id}/worktrees/info", api_worktree_info),
+        web.get("/api/projects/{id}/worktrees/size", api_worktree_size),
+        web.post("/api/projects/{id}/worktrees/remove", api_worktree_remove),
+        web.post("/api/projects/{id}/worktrees/prune", api_worktree_prune),
         web.get("/api/projects/{id}/log", api_project_log),
         web.get("/api/projects/{id}/checklog", api_check_log),
         web.get("/ws/events", ws_events),

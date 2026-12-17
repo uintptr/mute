@@ -81,6 +81,8 @@ try:
         page.goto(f"{BASE}/#/project/{top}")
         page.locator("#view .crumb .cfolder").wait_for()
         check("the main clone's project is no worktree", page.locator("#view .crumb .cwt").count() == 0)
+        check("…and has the plain folder icon", page.locator("#view h1 .pico.wt").count() == 0
+              and page.locator(f'#side .trow.proj[data-pid="{top}"] .pico.wt').count() == 0)
         page.goto(f"{BASE}/#/project/{plain}")
         page.locator("#view h1").wait_for()
         check("a project whose folder is no repo has no New worktree", page.locator('#view h1 [data-act="new-worktree"]').count() == 0)
@@ -127,6 +129,14 @@ try:
               page.evaluate(f"""(() => {{ const rows = [...document.querySelectorAll('#side .trow.proj')].map(r => r.dataset.pid);
                   return rows.indexOf('{new}') === rows.indexOf('{top}') + 1; }})()""")
               and call("GET", "/api/state") and next(p for p in call("GET", "/api/state")["projects"] if p["id"] == new)["parent"] == top)
+        icon = f'#side .trow.proj[data-pid="{new}"] .pico'
+        check("its folder icon has a branch in it, in the Explorer and the page's title",
+              page.locator(f"{icon}.wt svg path.br").count() == 1 and page.locator("#view h1 .pico.wt").count() == 1)
+        check("filled, the branch is cut out of the folder (the mask is in the page)",
+              page.evaluate(f"""(() => {{ const i = document.querySelector('{icon}'); const fo = i.querySelector('path.fo');
+                  return !i.classList.contains('closed') || (getComputedStyle(fo).mask || getComputedStyle(fo).maskImage || '').includes('mute-wt-cut')
+                    && !!document.getElementById('mute-wt-cut'); }})()"""))
+        check("its row's tooltip says whose worktree it is", f"a worktree of {main}" in (page.get_attribute(f'#side .trow.proj[data-pid="{new}"] a.tl', "title") or ""))
         page.screenshot(path=f"{OUT}/worktree-project-{BROWSER}.png")
 
         # The menu offers it too, and the same branch is refused there in git's words.
@@ -149,12 +159,91 @@ try:
         box = page.locator("#dlg [name=worktree]")
         box.wait_for()
         check("Delete offers to remove its worktree, checked", box.is_checked() and f"{root}/fix-ui" in page.locator("#dlg").inner_text())
+        try:
+            page.wait_for_function("document.querySelector('#dlg [data-size]')?.textContent.startsWith('Frees')", timeout=20000)
+            freed = True
+        except Exception:
+            freed = False
+        check("…and says the space it frees", freed, page.locator("#dlg").inner_text())
         page.screenshot(path=f"{OUT}/worktree-delete-{BROWSER}.png")
         page.locator('#dlg button[value="yes"]').click()
         page.wait_for_function("location.hash === '#/projects'", timeout=20000)
         check("the project and its folder are gone, the branch stays", not os.path.exists(f"{root}/fix-ui")
               and all(p["id"] != new for p in call("GET", "/api/state")["projects"]) and git(main, "branch", "--list", "fix/ui"))
         made.remove(new)
+
+        # The repo's Worktrees card (asked for on 2026-12-17, disk space): one with a session and a
+        # change in it, one whose folder was deleted by hand.
+        hand, gone = os.path.join(root, "hand"), os.path.join(root, "gone")
+        git(main, "worktree", "add", "-q", "-b", "hand", hand)
+        git(main, "worktree", "add", "-q", "-b", "gone", gone)
+        shutil.rmtree(gone)
+        with open(os.path.join(hand, "notes.txt"), "w") as f:
+            f.write("not committed\n")
+        sid = call("POST", "/api/sessions", {"project": top, "name": "hand shell", "cwd": hand, "command": "sleep 100000"})["id"]
+        call("POST", f"/api/projects/{top}/refresh")
+        page.goto(f"{BASE}/#/project/{top}")
+        card = page.locator(f'#view [data-key="wts-{top}"]')
+        card.locator(".wtrow").nth(1).wait_for(timeout=20000)
+        rows = card.locator(".wtrow")
+        check("the repo's page lists its worktrees", rows.count() == 2 and "hand" in card.inner_text() and "folder gone" in card.inner_text(), card.inner_text())
+        check("one without a project: no project, the session in it, Remove", "no project" in rows.nth(1).inner_text() + rows.nth(0).inner_text()
+              and "1 session in it" in card.inner_text() and card.locator('[data-act="remove-worktree"]').count() == 1, card.inner_text())
+        check("Prune for the folder gone", card.locator('[data-act="prune-worktrees"]').inner_text() == "Prune 1")
+        card.locator('[data-act="measure-worktrees"]').click()
+        page.wait_for_function(f"""!document.querySelector('[data-key="wts-{top}"]').textContent.includes('not measured')
+            && !document.querySelector('[data-key="wts-{top}"]').textContent.includes('measuring')""", timeout=30000)
+        check("Measure sizes gives its size and the total", "KB" in card.inner_text() or "MB" in card.inner_text(), card.inner_text())
+        page.screenshot(path=f"{OUT}/worktree-card-{BROWSER}.png")
+        card.locator('[data-act="remove-worktree"]').click()
+        page.wait_for_selector("#dlg [name=discard]", timeout=20000)
+        go_btn = page.locator('#dlg button[value="yes"]')
+        text = page.locator("#dlg").inner_text()
+        check("Remove says what it closes and the change it has", "Closes what runs in it: hand shell" in text and "1 uncommitted change" in text and "notes.txt" in text, text)
+        check("…and won't go until Discard them is ticked", go_btn.is_disabled())
+        page.screenshot(path=f"{OUT}/worktree-remove-{BROWSER}.png")
+        page.locator("#dlg [name=discard]").check()
+        check("…then it will", go_btn.is_enabled())
+        go_btn.click()
+        page.wait_for_function(f"!document.querySelector('[data-key=\"wts-{top}\"]')?.textContent.includes('hand')", timeout=30000)
+        check("removed: its folder, the session in it", not os.path.exists(hand)
+              and all(x["id"] != sid for x in call("GET", "/api/state")["sessions"]))
+        card.locator('[data-act="prune-worktrees"]').click()
+        page.wait_for_function(f"!document.querySelector('[data-key=\"wts-{top}\"]')", timeout=30000)
+        check("Prune: none left, and the card goes", "gone" not in git(main, "worktree", "list"))
+
+        # New session in a new worktree (asked for on 2026-12-17).
+        page.goto(f"{BASE}/#/project/{plain}")
+        page.locator('#view [data-act="new-session"]').first.click()
+        page.wait_for_selector("#dlg [name=project]")
+        check("New session: no worktree for a folder that is no repo", page.locator('#dlg [data-show="wt"]').is_hidden())
+        page.select_option("#dlg [name=project]", top)
+        check("…but for one that is", page.locator('#dlg [data-show="wt"]').is_visible())
+        page.locator("#dlg [name=wt]").check()
+        page.wait_for_function("document.querySelector('#dlg [data-wt-hint]')?.textContent.includes('branches to pick from')", timeout=20000)
+        check("ticked: the branch, and the folder set aside", page.locator("#dlg [name=branch]").is_visible()
+              and page.locator("#dlg [name=cwd]").is_disabled())
+        page.locator('#dlg input[name=agent][value=""]').check()
+        page.locator("#dlg [name=branch]").fill("master")
+        check("a branch checked out elsewhere: said, in red", "Already checked out in" in page.locator("#dlg [data-wt-hint]").inner_text())
+        page.screenshot(path=f"{OUT}/worktree-session-{BROWSER}.png")
+        page.locator("#dlg button.primary").click()
+        page.locator("#dlg [data-error]:not([hidden])").wait_for(timeout=20000)
+        check("Start says why git refused, and the dialog stays", page.locator("#dlg[open]").count() == 1
+              and page.locator("#dlg [data-error]").inner_text() != "", page.locator("#dlg [data-error]").inner_text())
+        page.locator("#dlg [name=branch]").fill("fix/session")
+        page.locator("#dlg button.primary").click()
+        page.wait_for_function("!document.querySelector('#dlg[open]')", timeout=30000)
+        st = call("GET", "/api/state")
+        wp = next((x for x in st["projects"] if x["name"] == "fix/session"), None)
+        ws = next((x for x in st["sessions"] if wp and x["project"] == wp["id"]), None)
+        if wp:
+            made.append(wp["id"])
+        check("Start: the worktree, its sub-project, and the shell in it",
+              wp and wp["parent"] == top and wp["repo"] == f"{root}/fix-session" and os.path.isdir(f"{root}/fix-session")
+              and ws and ws["cwd"] == f"{root}/fix-session", (wp, ws))
+        if ws:
+            call("DELETE", f"/api/sessions/{ws['id']}")
         check("no page errors", not errors, errors)
 
         # A phone: the dialog fits.

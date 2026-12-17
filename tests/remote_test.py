@@ -227,8 +227,14 @@ far_wt = os.path.join(h["home"], "far-repo-worktrees", "fix-far")
 check("a worktree there, with its project there", wt.get("id", "").endswith("@fakebox") and wt.get("parent") == rp["id"]
       and wt.get("repo") == far_wt and os.path.isdir(far_wt)
       and os.path.realpath(wt.get("worktree_of") or "/nonexistent") == os.path.realpath(far_repo), wt)
-r = call("DELETE", f"/api/projects/{wt.get('id')}?worktree=1")
-check("and removed there with its project", r.get("id") == wt.get("id") and not os.path.exists(far_wt), r)
+lst = call("GET", f"/api/projects/{rp['id']}/worktrees")
+check("the repo's Worktrees list there, its project's id tagged", isinstance(lst, list) and len(lst) == 1
+      and lst[0].get("path") == far_wt and lst[0].get("project") == wt.get("id"), lst)
+r = call("GET", f"/api/projects/{rp['id']}/worktrees/size?path={far_wt}")
+check("its size, measured there", isinstance(r.get("size"), int) and r["size"] > 0, r)
+r = call("DELETE", f"/api/projects/{wt.get('id')}?worktree=1&close=1")
+check("and removed there with its project", r.get("id") == wt.get("id") and not os.path.exists(far_wt)
+      and r.get("worktree", {}).get("folder") == far_wt, r)
 call("DELETE", f"/api/projects/{rp['id']}")
 for d in (far_origin, far_repo, far_repo + "-worktrees"):
     shutil.rmtree(d, ignore_errors=True)

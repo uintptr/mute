@@ -736,12 +736,16 @@ function shownColor(p) {
 // A project's folder: blue (--folder), or the project's colour; filled while closed, an
 // outline once opened in the Explorer. A sub-project showing its parent's colour is filled
 // lighter. The dot in its corner says when someone is holding it up.
+// A project whose folder is a git worktree (asked for on 2026-12-17): the folder with a branch in
+// it. Outlined, the branch is drawn; filled, it is cut out of the fill (#mute-wt-cut, in index.html).
+const WORKTREE_ICON = '<svg class="ico wt" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="fo" mask="url(#mute-wt-cut)" d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path class="br" d="M9 8.4v6M16.5 9.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M10.5 15.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M15 11.4a4.5 4.5 0 0 1-4.5 4.5"/></svg>';
+
 function folderIcon(p, open = false) {
   const [, cls] = HOLDERS[p.holder] || HOLDERS.idle;
   const c = shownColor(p);
   const busy = ['you', 'agent', 'external'].includes(p.holder);
   const kind = open ? 'open' : c && !c.own ? 'closed inherited' : 'closed';
-  return `<span class="pico ${kind}"${c ? ` style="--pc:${c.color}"` : ''}>${FOLDER_ICON}${busy ? `<span class="sdot dot ${cls}"></span>` : ''}</span>`;
+  return `<span class="pico ${kind}${p.worktree_of ? ' wt' : ''}"${c ? ` style="--pc:${c.color}"` : ''}>${p.worktree_of ? WORKTREE_ICON : FOLDER_ICON}${busy ? `<span class="sdot dot ${cls}"></span>` : ''}</span>`;
 }
 
 // Colour choices: radio swatches for a form, or buttons that set it at once (the menus: a
@@ -777,7 +781,7 @@ function projectRow(p, depth) {
   const row = `<div class="trow proj${sel ? ' sel' : ''}${own ? ' colored' : ''}" style="--d:${depth}${own ? `;--pc:${own}` : ''}" draggable="${!edit}" data-drag="project" data-pid="${p.id}" data-key="tp-${p.id}${edit ? '-edit' : ''}">
     <button type="button" class="tw" data-act="fold" data-pid="${p.id}" ${has ? `aria-label="${open ? 'Fold' : 'Unfold'} ${esc(p.name)}" aria-expanded="${open}"${children.length ? ` title="${open ? 'Fold' : 'Unfold'} · Alt+click: everything inside too"` : ''}` : 'disabled aria-hidden="true" tabindex="-1"'}>${has ? CHEVRON : ''}</button>
     ${edit ? `<span class="tl">${icon}${renameInput(p.name, 'Project name')}</span>`
-      : `<a class="tl" href="#/project/${p.id}" draggable="false" title="${esc(`${p.name} · ${holder}: ${p.blocker}${p.gh?.number ? ` · PR #${p.gh.number}: ${prStatus(p.gh)[0]}` : ''} (double-click to rename, right-click for colour and more)`)}">${icon}<span class="nm">${esc(p.name)}</span></a>`}
+      : `<a class="tl" href="#/project/${p.id}" draggable="false" title="${esc(`${p.name}${p.worktree_of ? ` · a worktree of ${showPath(p.worktree_of, hostOf(p))}` : ''} · ${holder}: ${p.blocker}${p.gh?.number ? ` · PR #${p.gh.number}: ${prStatus(p.gh)[0]}` : ''} (double-click to rename, right-click for colour and more)`)}">${icon}<span class="nm">${esc(p.name)}</span></a>`}
     ${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}</div>`;
   return row + (open ? children.map(c => projectRow(c, depth + 1)).join('') + ss.map(s => sessionLeaf(s, depth + 1)).join('') : '');
 }
@@ -1087,6 +1091,122 @@ function sessionRow(s, base = '#/t/', sel = '') {
     <span class="r1">${dot}<span class="lbl">${esc(s.label)}</span>${tail}</a>`;
 }
 
+// ----- worktrees and the disk (asked for on 2026-12-17: some laptops run low). Removing a
+// worktree says first what it does: the space it frees, the sessions in it it closes, its
+// uncommitted changes, thrown away only when Discard them is ticked. In Delete project (a
+// worktree's) and the Remove of the repo's Worktrees card.
+
+const fmtBytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`;
+const WT_INFO = '<div class="wtinfo" data-wtinfo><p class="note">Looking at the worktree…</p></div>';
+
+function removedText(r) {
+  if (r.gone) return 'its folder was gone already, and git has forgotten it';
+  return `worktree removed${r.freed != null ? `, ${fmtBytes(r.freed)} freed` : ''}${r.discarded ? `, ${r.discarded} uncommitted change${r.discarded > 1 ? 's' : ''} discarded` : ''}${r.closed.length ? `; closed ${r.closed.join(', ')}` : ''}`;
+}
+
+async function fillWorktreeInfo(form, pid, path) {
+  const box = form.querySelector('[data-wtinfo]'), go = form.querySelector('button[value=yes]');
+  const q = `?path=${encodeURIComponent(path)}`;
+  let info;
+  try {
+    info = await api('GET', `/api/projects/${pid}/worktrees/info${q}`);
+  } catch (e) {
+    if (box.isConnected) box.innerHTML = `<p class="note bad">${esc(e.message)}</p>`;
+    return;
+  }
+  if (!box.isConnected) return;
+  if (!info.exists) {
+    box.innerHTML = '<p class="note">Its folder is gone already: only git\'s record of it is left, and goes too.</p>';
+    return;
+  }
+  const n = info.changes;
+  box.innerHTML = `<p class="note" data-size>${info.size != null ? `Frees ${fmtBytes(info.size)}.` : 'Measuring the space it frees…'}</p>
+    ${info.inside.length ? `<p class="note warn">Closes what runs in it: ${esc(info.inside.join(', '))}.</p>` : ''}
+    ${n ? `<p class="note warn">It has ${n} uncommitted change${n > 1 ? 's' : ''}:</p>
+      <pre class="code wtchanges">${esc(info.sample.join('\n'))}${n > info.sample.length ? '\n…' : ''}</pre>
+      <label class="switch"><input type="checkbox" name="discard"><span>Discard them: they can't be recovered</span></label>` : ''}`;
+  const sync = () => {
+    const keep = form.querySelector('[name=worktree]') && !form.querySelector('[name=worktree]').checked;
+    box.classList.toggle('off', keep);
+    const blocked = !keep && n && !form.querySelector('[name=discard]')?.checked;
+    go.disabled = !!blocked;
+    go.title = blocked ? 'Tick Discard them, or keep the worktree' : '';
+  };
+  form.addEventListener('change', sync);
+  sync();
+  if (info.size == null) {
+    const r = await api('GET', `/api/projects/${pid}/worktrees/size${q}`).catch(() => null);
+    const el = box.querySelector('[data-size]');
+    if (el?.isConnected) el.textContent = r?.size != null ? `Frees ${fmtBytes(r.size)}.` : 'Its size could not be measured.';
+  }
+}
+
+// A worktree no project works in, from the repo's Worktrees card.
+async function removeWorktreeDialog(pid, path) {
+  const ok = await new Promise(resolve => {
+    openDialog(`<form method="dialog"><h2>Remove this worktree?</h2>
+      <p class="note">${esc(showPath(path, hostOf(pid)))} is deleted, build output and all. Its branch stays.</p>${WT_INFO}
+      <div class="buttons"><button class="btn" value="no">Cancel</button><button class="btn danger" value="yes">Remove worktree</button></div></form>`);
+    fillWorktreeInfo(dlg.querySelector('form'), pid, path);
+    whenClosed(v => resolve(v === 'yes' ? { discard: !!dlg.querySelector('[name=discard]')?.checked } : null));
+  });
+  if (!ok) return;
+  await act(api('POST', `/api/projects/${pid}/worktrees/remove`, { path, close: true, discard: ok.discard }), r => removedText(r).replace(/^./, c => c.toUpperCase()));
+  loadWorktrees(pid, true);
+}
+
+// The repo's worktrees, on its main clone's page: every one git knows, its branch, its project,
+// what runs in it and its size once measured (du is slow on a build tree, so on request). Remove
+// for one without a project; a project's goes with Delete project. Prune for folders already gone.
+const wtLists = new Map();  // project id → { at, count, items, error, loading, measuring }
+
+function loadWorktrees(pid, force = false) {
+  const w = wtLists.get(pid) || {};
+  wtLists.set(pid, w);
+  if (w.loading || (!force && w.at && Date.now() - w.at < 30000 && w.count === proj(pid)?.worktrees)) return;
+  w.loading = true;
+  api('GET', `/api/projects/${pid}/worktrees`).then(items => { w.items = items; w.error = ''; }, e => { w.error = e.message; })
+    .finally(() => { w.loading = false; w.at = Date.now(); w.count = proj(pid)?.worktrees; render(); });
+}
+
+async function measureWorktrees(pid) {
+  const w = wtLists.get(pid);
+  if (!w?.items || w.measuring) return;
+  for (const e of w.items.filter(x => x.exists)) {
+    w.measuring = e.path;
+    render();
+    const r = await api('GET', `/api/projects/${pid}/worktrees/size?path=${encodeURIComponent(e.path)}`).catch(err => { toast(err.message, true); return null; });
+    for (const x of wtLists.get(pid)?.items || []) if (x.path === e.path && r) x.size = r.size;
+  }
+  w.measuring = '';
+  render();
+}
+
+function worktreesCard(p) {
+  if (!p.repo || p.worktree_of || !p.worktrees) return '';
+  loadWorktrees(p.id);
+  const w = wtLists.get(p.id) || {}, items = w.items || [], host = hostOf(p);
+  const sized = items.filter(e => e.exists && e.size != null);
+  const total = sized.reduce((a, e) => a + e.size, 0);
+  const gone = items.filter(e => !e.exists || e.prunable).length;
+  const rows = items.map(e => {
+    const q = proj(e.project);
+    const size = !e.exists ? '<span class="muted">folder gone</span>' : w.measuring === e.path ? '<span class="muted">measuring…</span>'
+      : e.size != null ? esc(fmtBytes(e.size)) : '<span class="muted">not measured</span>';
+    const remove = !e.exists ? ''
+      : q ? `<button type="button" class="btn small ghost" data-act="delete-project" data-pid="${esc(q.id)}" title="${esc(`Deletes ${q.name}, its project, with the worktree`)}">Remove…</button>`
+      : btn('remove-worktree', 'Remove…', { pid: p.id, path: e.path }, 'small ghost');
+    return `<div class="wtrow" data-key="wt-${esc(e.path)}">${q ? folderIcon(q) : `<span class="pico open wt">${WORKTREE_ICON}</span>`}
+      <span class="wtb"><b>${esc(e.branch || (e.detached ? `detached at ${e.head.slice(0, 7)}` : '?'))}</b><span class="muted small" title="${esc(e.path)}">${esc(showPath(e.path, host))}</span></span>
+      <span class="small wtp">${q ? `<a href="#/project/${q.id}">${esc(q.name)}</a>` : '<span class="muted">no project</span>'}${e.running ? `<span class="muted"> · ${e.running} session${e.running > 1 ? 's' : ''} in it</span>` : ''}</span>
+      <span class="wtsize small">${size}</span>${remove}</div>`;
+  }).join('');
+  return `<div class="card" data-key="wts-${p.id}"><div class="cardhead"><b>Worktrees</b><span class="muted small">${items.length || p.worktrees}${sized.length ? ` · ${fmtBytes(total)}${sized.length < items.filter(e => e.exists).length ? ' measured so far' : ''}` : ''}</span><span class="spacer"></span>
+      ${gone ? `<button type="button" class="btn small ghost" data-act="prune-worktrees" data-pid="${p.id}" title="git worktree prune: forget the worktrees whose folder is gone">Prune ${gone}</button>` : ''}
+      ${items.some(e => e.exists) ? `<button type="button" class="btn small" data-act="measure-worktrees" data-pid="${p.id}" ${w.measuring ? 'disabled' : ''} title="How much space each one takes (du); a big build tree takes a while">${w.measuring ? 'Measuring…' : sized.length ? 'Measure again' : 'Measure sizes'}</button>` : ''}</div>
+    ${w.error ? `<p class="note bad">${esc(w.error)}</p>` : items.length ? `<div class="wtrows">${rows}</div>` : '<p class="note">Looking…</p>'}</div>`;
+}
+
 function projectView(pid, sid = '') {
   const p = proj(pid);
   if (!p) return `<div class="page"><p class="empty">No such project. <a href="#/projects">All projects</a></p></div>`;
@@ -1175,6 +1295,7 @@ function projectView(pid, sid = '') {
       <div class="card"><div class="cardhead"><b>Sessions</b><span class="muted small">${ss.length}</span><span class="spacer"></span>${btn('new-shell', 'New shell', { project: p.id }, 'small')}${btn('new-session', 'New session…', { project: p.id }, 'small ghost')}</div>
         ${ss.length ? `<div class="rows" data-reorder>${ss.map(s => sessionRow(s, openHref)).join('')}</div>` : '<p class="note">No sessions yet.</p>'}</div>
       ${subs}
+      ${worktreesCard(p)}
       ${todos.length ? `<div class="card"><div class="cardhead"><b>Plan</b><span class="muted small">kept by the agent · ${todos.filter(t => t.status === 'completed').length} of ${todos.length} done</span></div>
         <div class="log">${todos.map(t => `<div class="todo"><span class="st ${t.status === 'completed' ? 'c-done' : t.status === 'in_progress' ? 'c-needs' : 'muted'}">${t.status === 'completed' ? 'Done' : t.status === 'in_progress' ? 'Now' : 'Next'}</span><span>${esc(t.content || t.subject || '')}</span></div>`).join('')}</div></div>` : ''}
       <div class="card"><div class="cardhead"><b>What happened</b><span class="muted small">the readable version, not the scrollback</span></div>
@@ -1718,6 +1839,9 @@ function newSessionDialog(opts = {}) {
       <option value="+">New project…</option></select></label>
     <label class="field" data-show="newproj" hidden>New project's name<input name="pname" autocomplete="off"></label>
     <label class="field">Folder<input name="cwd" value="${esc(opts.cwd || folderOf(p).path)}" placeholder="${esc(hostFolder(host) || '~ (home)')} if empty" data-folders="${esc(host)}" aria-autocomplete="list" autocomplete="off" spellcheck="false"></label>
+    <label class="switch" data-show="wt" hidden><input type="checkbox" name="wt"><span>In a new worktree: a branch in a folder of its own, beside the repo, with a sub-project for it</span></label>
+    <label class="field" data-show="wtbranch" hidden>Branch<input name="branch" autocomplete="off" spellcheck="false" list="ns-branches" placeholder="an existing branch, or a new one"><datalist id="ns-branches"></datalist>
+      <small data-wt-hint>Fetching origin’s branches…</small></label>
     <fieldset class="field" style="border:0;padding:0;margin:0"><legend style="margin-bottom:6px">Run</legend><div class="radios">
       ${agents.map(a => `<label><input type="radio" name="agent" value="${a}" ${a === pick ? 'checked' : ''}>${a[0].toUpperCase() + a.slice(1)}</label>`).join('')}
       <label><input type="radio" name="agent" value="" ${pick ? '' : 'checked'}>Just a shell</label></div></fieldset>
@@ -1726,13 +1850,47 @@ function newSessionDialog(opts = {}) {
       <small data-convo-info>Or carry on an earlier Claude conversation, in the folder it started in.</small></label>
     <label class="field"><span data-prompt-label>First prompt</span><textarea name="prompt" rows="4" placeholder="optional: what the agent should do">${esc(opts.prompt || '')}</textarea>
       <small>Claude sessions report what they do to mute through hooks (claude --settings …).</small></label>
+    <p class="lerr" data-error hidden></p>
     <div class="buttons"><button class="btn" type="button" data-act="close-dialog">Cancel</button><button class="btn primary">Start</button></div></form>`);
   const $f = name => dlg.querySelector(`[name=${name}]`);
+  // In a new worktree (asked for on 2026-12-17): for a project in a git repo, as its New
+  // worktree does; the branch's list and hints are the same. The folder is the worktree's then,
+  // and an earlier conversation can't be carried on there (it runs in the folder it started in).
+  const form = dlg.querySelector('form'), wtInfo = new Map();  // project id → its repo's branches
+  const syncWt = () => {
+    const wp = proj($f('project').value), can = !!(wp?.repo && wp.branch), on = can && $f('wt').checked;
+    dlg.querySelector('[data-show=wt]').hidden = !can;
+    dlg.querySelector('[data-show=wtbranch]').hidden = !on;
+    $f('branch').required = on;
+    $f('cwd').disabled = on;
+    if (on && $f('resume').value) { $f('resume').value = ''; pickConversation(); }
+    $f('resume').disabled = on;
+    if (!on) return;
+    const hint = dlg.querySelector('[data-wt-hint]');
+    const say = () => { const info = wtInfo.get(wp.id); hint.textContent = worktreeHint(info, $f('branch').value, hostOf(wp));
+      hint.classList.toggle('bad', !!info?.branches.find(b => b.name === $f('branch').value.trim())?.at); };
+    $f('branch').oninput = say;
+    say();
+    if (!wtInfo.has(wp.id)) {
+      wtInfo.set(wp.id, null);
+      api('GET', `/api/projects/${wp.id}/branches`).then(r => {
+        wtInfo.set(wp.id, r);
+        if (!form.isConnected || $f('project').value !== wp.id) return;
+        form.querySelector('#ns-branches').innerHTML = r.branches.map(b => `<option value="${esc(b.name)}">`).join('');
+        say();
+      }, e => { wtInfo.delete(wp.id); if (form.isConnected) hint.textContent = e.message; });
+    } else if (wtInfo.get(wp.id)) {
+      form.querySelector('#ns-branches').innerHTML = wtInfo.get(wp.id).branches.map(b => `<option value="${esc(b.name)}">`).join('');
+    }
+  };
+  $f('wt').addEventListener('change', () => { syncWt(); if ($f('wt').checked) $f('branch').focus(); });
   $f('project').addEventListener('change', e => {
     dlg.querySelector('[data-show=newproj]').hidden = e.target.value !== '+';
     const folder = folderOf(proj(e.target.value)).path;
     if (folder && !$f('resume').value) $f('cwd').value = folder;
+    syncWt();
   });
+  syncWt();
   dlg.querySelectorAll('[name=agent]').forEach(r => r.addEventListener('change', () => {
     const claude = dlg.querySelector('[name=agent]:checked')?.value === 'claude';
     dlg.querySelector('[data-show=convo]').hidden = !claude;
@@ -2170,15 +2328,25 @@ const ACTIONS = {
     if (!p) return;
     const ok = await new Promise(resolve => {
       openDialog(`<form method="dialog"><h2>Delete ${esc(p.name)}?</h2><p class="note">${esc(text)}</p>
-        ${p.worktree_of ? `<label class="switch"><input type="checkbox" name="worktree" checked><span>Also remove its worktree, ${esc(showPath(p.repo, hostOf(p)))}. The branch ${esc(p.branch)} stays; a worktree with uncommitted changes is kept.</span></label>` : ''}
+        ${p.worktree_of ? `<label class="switch"><input type="checkbox" name="worktree" checked><span>Also remove its worktree, ${esc(showPath(p.repo, hostOf(p)))}. The branch ${esc(p.branch)} stays.</span></label>${WT_INFO}` : ''}
         <div class="buttons"><button class="btn" value="no">Cancel</button><button class="btn danger" value="yes" autofocus>Delete project</button></div></form>`);
-      whenClosed(v => resolve(v === 'yes' ? { worktree: !!dlg.querySelector('[name=worktree]')?.checked } : null));
+      if (p.worktree_of) fillWorktreeInfo(dlg.querySelector('form'), p.id, p.repo);
+      whenClosed(v => resolve(v === 'yes' ? { worktree: !!dlg.querySelector('[name=worktree]')?.checked, discard: !!dlg.querySelector('[name=discard]')?.checked } : null));
     });
     if (!ok) return;
-    const r = await act(api('DELETE', `/api/projects/${d.pid}${ok.worktree ? '?worktree=1' : ''}`), ok.worktree ? 'Project and its worktree deleted' : 'Project deleted');
-    if (r) go('#/projects');
+    // Its sessions in the worktree close with it: the dialog said which.
+    const q = ok.worktree ? `?worktree=1&close=1${ok.discard ? '&discard=1' : ''}` : '';
+    const r = await act(api('DELETE', `/api/projects/${d.pid}${q}`), r => r.worktree ? `Project deleted; ${removedText(r.worktree)}` : 'Project deleted');
+    if (r && route.name === 'project' && route.id === d.pid) go('#/projects');
   },
   'refresh': d => act(api('POST', `/api/projects/${d.pid}/refresh`), 'Checked GitHub'),
+  'remove-worktree': d => removeWorktreeDialog(d.pid, d.path),
+  'measure-worktrees': d => measureWorktrees(d.pid),
+  'prune-worktrees': async d => {
+    await act(api('POST', `/api/projects/${d.pid}/worktrees/prune`), r => r.pruned.length
+      ? `Forgot ${r.pruned.length} worktree${r.pruned.length > 1 ? 's' : ''} whose folder was gone` : 'Nothing to prune');
+    loadWorktrees(d.pid, true);
+  },
   'checklog': d => checkLogDialog(d.pid, d.url),
   'close-dialog': () => dlg.close(),
   'note-read': d => act(api('PATCH', '/api/notifications', { read: true, ids: [d.id] })),  // a failure says so
@@ -2250,6 +2418,28 @@ document.addEventListener('submit', async e => {
     }
     case 'new-session': {
       let project = f.project;
+      if (f.wt && project && project !== '+') {
+        // A worktree first, and its sub-project; the session starts in it.
+        const err = form.querySelector('[data-error]'), submit = form.querySelector('button.primary');
+        err.hidden = true;
+        submit.disabled = true;
+        submit.textContent = 'Making the worktree…';  // a fetch and a checkout: seconds on a big repo
+        let p;
+        try {
+          p = await api('POST', `/api/projects/${project}/worktree`, { branch: f.branch, name: '' });
+        } catch (x) {
+          err.textContent = x.message;
+          err.hidden = false;
+          submit.disabled = false;
+          submit.textContent = 'Start';
+          return;
+        }
+        learn('projects', p);
+        if (p.warning) toast(p.warning, true);
+        project = p.id;
+        f.cwd = p.repo;
+        f.resume = '';
+      }
       if (project === '+') {
         const p = await act(api('POST', '/api/projects', { name: f.pname || 'New project', repo: f.cwd, ...(f.host ? { host: f.host } : {}) }));
         if (!p) return;

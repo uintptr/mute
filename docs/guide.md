@@ -160,7 +160,16 @@ The Folder fields (new project, new session, project settings, and the folder at
 
 The dialog says which it will be and where, and warns when the branch is already checked out somewhere (git takes a branch in one folder at a time). mute fetches origin, runs `git worktree add` into `<repo>-worktrees/<branch>` beside the repo (`~/lc_sensor-worktrees/fix-foo`), and makes a sub-project of the repo's project there, named after the branch, which follows that branch's PR. Its page's breadcrumb says "worktree of lc_sensor" after its folder, in yellow, linked to the repo's project. Start Claude in it if you like. Asked from a worktree's own project, the new one goes beside it. A worktree starts with no build output: its first build is a full one.
 
-Deleting a worktree's project offers to remove the worktree too (checked). The branch stays, and so do its commits. mute refuses while a session runs in the worktree, or while it has uncommitted changes; ignored files such as `build/` go with it.
+New session can do the same in one step: for a project whose folder is a git repo, tick **In a new worktree** and type or pick the branch, with the same list and hints. The worktree and its sub-project are made first, then the session starts there. The Folder field is not used then, and neither is an earlier conversation, since one resumes in the folder it started in.
+
+**Removing worktrees, to get the disk back.** A worktree is a whole checkout, build output and all, so they add up on a laptop short of space. Deleting a worktree's project offers to remove the worktree too (checked). Before you confirm, the dialog says:
+- how much space it frees;
+- which sessions run in it: they are closed with it;
+- its uncommitted changes, a few of them listed. Remove stays greyed out until you tick **Discard them**, since they can't be recovered. To keep them, commit or stash them first, or untick the worktree and delete only the project.
+
+The branch stays, and so do its commits. Ignored files such as `build/` go with the folder.
+
+The page of a repo's own project (its main clone) has a **Worktrees** card when the repo has any: every worktree git knows, made by mute or by hand, with its branch, its folder, its project and the sessions in it. **Measure sizes** runs `du` on each, one at a time (a big build tree takes a while), and adds them up. **Remove…** removes one, with the same dialog: for a worktree with a project, it deletes that project as well. A worktree whose folder was deleted by hand reads "folder gone": **Prune** makes git forget it (`git worktree prune`), and so does deleting its project.
 
 Deleting a project asks first. Its sessions keep running and move up into its parent project, or to "Not in a project"; its sub-projects move up the same way, and one that worked in its folder keeps that folder as its own.
 
@@ -168,7 +177,7 @@ A sub-project can leave its folder empty, and New sub-project leaves it empty to
 
 A session's row starts with a terminal icon (`>_` in a box, as on the New shell button) for a shell and a sparkle (✦) for an agent (Claude, opencode, Codex), in the colour of its state: amber when it needs you, pulsing blue while it works, lilac while it waits on someone else, green once it has finished, grey for a shell or one parked. The same symbol is in its terminal's top bar and in the jump list (Ctrl K). It follows what runs in the terminal: start Claude in a shell and its terminal icon turns into a sparkle, and back once Claude exits.
 
-A project's row is its folder and name only; what it waits on is in the row's tooltip and on its page. A project's folder is blue, or its colour when it has one: filled while it is closed, an outline once it is opened in the Explorer. A sub-project without a colour of its own shows its parent's, filled lighter. A dot in the folder's corner shows when the project waits on you, an agent or someone else. The project dialogs have the same colour choices.
+A project's row is its folder and name only; what it waits on is in the row's tooltip and on its page. A project's folder is blue, or its colour when it has one: filled while it is closed, an outline once it is opened in the Explorer. A sub-project without a colour of its own shows its parent's, filled lighter. A project whose folder is a git worktree has a branch drawn in its folder, and its tooltip says whose worktree it is. A dot in the folder's corner shows when the project waits on you, an agent or someone else. The project dialogs have the same colour choices.
 
 ## Carrying on an earlier Claude conversation
 
@@ -249,7 +258,7 @@ Computers added from the page are kept in `state/hosts.json`. Two mutes (a test 
   - output after you typed something means it is working;
   - a quiet terminal means it is your turn;
   - a bell or a terminal notification means it needs you.
-- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a scheduled wakeup or background tasks counts as waiting too. You can also choose Waiting on… or Park in a session's right-click menu. It comes back by itself the next time the agent needs you or you send it something.
+- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a scheduled wakeup counts as waiting too, until a turn ends without one. Background tasks don't: a turn that leaves one running (a dev server, a watch) is finished like any other. You can also choose Waiting on… or Park in a session's right-click menu. It comes back by itself the next time the agent needs you or you send it something.
 
 ## Answering from the page
 

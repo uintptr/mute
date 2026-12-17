@@ -10,6 +10,10 @@
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
+<!-- Shared by every worktree's folder icon (WORKTREE_ICON in app.js): the branch cut out of a
+     filled folder. Here once, never hidden: a mask inside an icon that is display:none can stop
+     working for the icons that use it. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><mask id="mute-wt-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="24" height="24"><rect width="24" height="24" fill="white"/><path d="M9 8.4v6M16.5 9.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M10.5 15.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M15 11.4a4.5 4.5 0 0 1-4.5 4.5" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></mask></defs></svg>
 <header id="top">
   <a class="brand" href="#/" title="mute: home (the projects on a computer, the Inbox on a phone)">mute</a><span id="host" tabindex="0"></span>
   <!-- On a phone, the views are a bar at the bottom; on a wide screen the activity bar replaces it. -->
