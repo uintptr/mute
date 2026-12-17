@@ -804,7 +804,7 @@ function sessionLeaf(s, depth) {
   return `<div class="trow sess${sel ? ' sel' : ''}${c.cls}" style="--d:${depth}${c.style}" draggable="${!edit}" data-drag="session" data-sid="${s.id}" data-key="ts-${s.id}${edit ? '-edit' : ''}">
     <span class="tw"></span>
     ${edit ? `<span class="tl">${dot}${renameInput(s.name || s.label, 'Session name; empty goes back to the terminal title')}</span>`
-      : `<a class="tl" href="${openHref(s)}" draggable="false" title="${esc(`${s.label} · ${s.agent || s.fg || 'shell'} · ${lineFor(s)} (double-click to rename, right-click for colour and more)`)}">${dot}<span class="nm">${esc(s.label)}</span><span class="ds">${esc(lineFor(s))}</span></a>`}
+      : `<a class="tl" href="${openHref(s)}" draggable="false" title="${esc(`${s.label} · ${s.agent || s.fg || 'shell'} · ${lineFor(s)} (double-click to rename, right-click for colour and more)`)}">${dot}<span class="nm">${esc(s.label)}</span></a>`}
     <span class="age">${age(s.since)}</span></div>`;
 }
 

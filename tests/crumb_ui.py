@@ -152,9 +152,11 @@ try:
         page.wait_for_timeout(500)
         page.keyboard.type("printf '\\033]0;%s\\007' \"~/${PWD#$HOME/}\"")
         page.keyboard.press("Enter")
-        line = page.locator(f'#side .trow.sess[data-sid="{sid}"] .ds')
-        page.wait_for_function(f"document.querySelector('#side .trow.sess[data-sid=\"{sid}\"] .ds')?.textContent === {json.dumps(rel)}", timeout=8000)
-        check("the Explorer's line: a title that is a folder (~/…) shows the same way", line.inner_text() == rel, line.inner_text())
+        # The Explorer shows a session's name alone (asked for on 2026-12-17); the line is its tooltip.
+        line = page.locator(f'#side .trow.sess[data-sid="{sid}"] a.tl')
+        page.wait_for_function(f"document.querySelector('#side .trow.sess[data-sid=\"{sid}\"] a.tl')?.title.includes({json.dumps(f' · {rel} (')})", timeout=8000)
+        check("the Explorer's tooltip: a title that is a folder (~/…) shows the same way", f" · {rel} (" in line.get_attribute("title"), line.get_attribute("title"))
+        check("and its row shows the name alone", line.inner_text().strip() == line.locator(".nm").inner_text().strip(), line.inner_text())
         page.screenshot(path=f"{OUT}/home-paths-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 1500, "height": 260})
 
         c = crumb("Alpha")
