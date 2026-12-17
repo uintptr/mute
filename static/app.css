@@ -112,7 +112,7 @@ body.dragging .tsub.empty-zone { display: flex; }
 .trow .ds { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
 .trow .age { flex: none; color: var(--muted); font-size: 11.5px; margin-left: 6px; }
 .trow .badge { font-size: 11px; line-height: 16px; padding: 0 6px; margin-left: 6px; }
-.trow.sess .dot { margin: 0 3px 0 2px; }
+.trow.sess .kico { margin: 0 1px 0 0; }
 .trow[draggable="true"] { cursor: grab; }
 .trow, .srow { user-select: none; -webkit-user-select: none; }
 .trow input.rename, .srow input.rename { flex: 1; min-width: 0; height: 22px; padding: 0 6px; margin-right: 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--work); border-radius: 4px; font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
@@ -129,7 +129,10 @@ body.dragging .trow:hover { background-color: transparent; }
 .inpath { margin-bottom: -4px; }
 .brand { font-weight: 700; color: var(--fg); letter-spacing: .02em; }
 .brand:hover { text-decoration: none; }
-#host { color: var(--muted); font-weight: 400; margin-left: 8px; }
+#host { color: var(--muted); font-weight: 400; margin-left: -2px; white-space: nowrap; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; outline: none; }
+#host:focus-visible { box-shadow: 0 0 0 1px var(--work); border-radius: 3px; }
+#host input.rename { width: 20ch; height: 24px; padding: 0 6px; background: var(--bg); color: var(--fg); border: 1px solid var(--work); border-radius: 4px; font: inherit; outline: none; user-select: text; -webkit-user-select: text; }
+#host:has(input) { max-width: none; overflow: visible; }
 #nav { display: none; gap: 4px; }
 #nav a { color: var(--muted); padding: 7px 12px; border-radius: 7px; display: flex; align-items: center; gap: 6px; min-height: 36px; }
 #nav a:hover { color: var(--fg); text-decoration: none; background: var(--panel); }
@@ -173,6 +176,12 @@ h1 .chip.pr { margin-left: 6px; }
 .dot.done { background: var(--done); } .dot.park { background: var(--park); }
 .dot.work { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
+/* A session's symbol, where its dot was: $ for a shell, a sparkle for an agent, in its state's colour. */
+.kico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; height: 14px; color: var(--park); }
+.kico.shell { font: 700 12.5px/1 var(--mono); }
+.kico svg { display: block; }
+.kico.needs { color: var(--needs); } .kico.work { color: var(--work); } .kico.wait { color: var(--wait); } .kico.done { color: var(--done); }
+.kico.work { animation: pulse 1.6s ease-in-out infinite; }
 .c-needs { color: var(--needs); } .c-work { color: var(--work); } .c-wait { color: var(--wait); } .c-done { color: var(--done); } .c-park { color: var(--park); }
 
 /* ---------- main area */
@@ -335,7 +344,7 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .srow .r1 { display: flex; gap: 8px; align-items: center; }
 .srow .lbl { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srow .a { font-size: 12px; color: var(--muted); }
-.srow .r2 { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 16px; }
+.srow .r2 { font-size: 12.5px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 20px; }
 .srow[draggable="true"] { cursor: grab; }
 .card .rows { margin: 0 -16px; }
 

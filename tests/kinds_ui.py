@@ -1,0 +1,147 @@
+"""What a session runs, shown before its name on the throwaway mute (tests/test-server, port 7710):
+$ for a shell, a sparkle for an agent, in its state's colour, in the Explorer, a project page's
+Sessions card, the terminal's bar, the jump list and on a phone. A shell where Claude starts
+(SessionStart) shows the sparkle, and the $ again once Claude ends (SessionEnd).
+Chromium by default, or the browser named second. Screenshots go to OUT.
+
+    uv run --no-project --with playwright==1.63.0 python -I tests/kinds_ui.py /tmp/shots [firefox]
+"""
+import glob
+import json
+import os
+import sys
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+BASE = "http://127.0.0.1:7710"
+OUT = sys.argv[1]
+BROWSER = sys.argv[2] if len(sys.argv) > 2 else "chromium"
+os.makedirs(OUT, exist_ok=True)
+fails = []
+
+
+def check(what, ok, info=""):
+    print(("ok   " if ok else "FAIL ") + what + (f"  ({info})" if info != "" and not ok else ""))
+    if not ok:
+        fails.append(what)
+
+
+def call(method, path, body=None):
+    req = urllib.request.Request(BASE + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read() or b"null")
+
+
+def launch(pw):
+    if BROWSER == "firefox":
+        return pw.firefox.launch()
+    exe = sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell"))
+                 + glob.glob(os.path.expanduser("~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-mac*/chrome-headless-shell")))
+    return pw.chromium.launch(executable_path=exe[-1]) if exe else pw.chromium.launch()
+
+
+def kind(page, sel):
+    """The symbol in sel: ('shell', '$'), ('agent', 'svg'), or None when it isn't there."""
+    return page.evaluate("""sel => {
+      const k = document.querySelector(sel + ' .kico');
+      if (!k) return null;
+      return [k.classList.contains('agent') ? 'agent' : k.classList.contains('shell') ? 'shell' : '?',
+              k.querySelector('svg') ? 'svg' : k.textContent, [...k.classList].join(' '), getComputedStyle(k).color];
+    }""", sel)
+
+
+def wait_kind(page, sel, want, timeout=6000):
+    try:
+        page.wait_for_function("""([sel, want]) => document.querySelector(sel + ' .kico.' + want)""", arg=[sel, want], timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+pid = call("POST", "/api/projects", {"name": "Kinds"})["id"]
+sh = call("POST", "/api/sessions", {"project": pid, "name": "k-shell", "cwd": "/tmp"})["id"]
+ag = call("POST", "/api/sessions", {"project": pid, "name": "k-claude", "cwd": "/tmp"})["id"]
+call("POST", f"/api/hook/{ag}", {"hook_event_name": "SessionStart", "source": "startup"})
+state = {s["id"]: s for s in call("GET", "/api/state")["sessions"]}
+check("the API: a shell has no agent, a Claude's is claude", state[sh]["agent"] == "" and state[ag]["agent"] == "claude",
+      (state[sh]["agent"], state[ag]["agent"]))
+
+try:
+    with sync_playwright() as pw:
+        browser = launch(pw)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(f"{BASE}/#/project/{pid}")
+        page.wait_for_selector(f'.trow.sess[data-sid="{ag}"]')
+
+        tree_sh, tree_ag = f'#side .trow.sess[data-sid="{sh}"]', f'#side .trow.sess[data-sid="{ag}"]'
+        k = kind(page, tree_sh)
+        check("Explorer: a shell shows $", k and k[:2] == ["shell", "$"], k)
+        k = kind(page, tree_ag)
+        check("Explorer: a Claude shows the sparkle", k and k[:2] == ["agent", "svg"], k)
+        check("Explorer: the sparkle has its state's colour (done)", k and "done" in k[2].split(), k)
+        check("Explorer: no dot left on session rows", page.locator("#side .trow.sess .dot").count() == 0)
+        ks, ka = kind(page, tree_sh), kind(page, tree_ag)
+        check("a shell's $ and a finished Claude's sparkle differ in colour", ks and ka and ks[3] != ka[3], (ks, ka))
+
+        card_sh, card_ag = f'#view .srow[data-sid="{sh}"]', f'#view .srow[data-sid="{ag}"]'
+        k = kind(page, card_sh)
+        check("Sessions card: a shell shows $", k and k[:2] == ["shell", "$"], k)
+        k = kind(page, card_ag)
+        check("Sessions card: a Claude shows the sparkle", k and k[:2] == ["agent", "svg"], k)
+        page.screenshot(path=f"{OUT}/kinds-project.png")
+
+        # Claude starts in the shell, then ends: the symbol follows.
+        call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionStart", "source": "startup"})
+        check("Claude started in the shell: the Explorer shows the sparkle", wait_kind(page, tree_sh, "agent"))
+        check("…and so does the Sessions card", wait_kind(page, card_sh, "agent"))
+        call("POST", f"/api/hook/{sh}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+        check("working: the sparkle takes the working colour", wait_kind(page, tree_sh, "work"))
+        call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionEnd", "reason": "prompt_input_exit"})
+        check("Claude ended: back to $", wait_kind(page, tree_sh, "shell"))
+        check("…on the Sessions card too", wait_kind(page, card_sh, "shell"))
+
+        # The terminal's bar.
+        page.goto(f"{BASE}/#/project/{pid}/{ag}")
+        page.wait_for_selector("#view .thead")
+        k = kind(page, "#view .thead")
+        check("terminal bar: a Claude's sparkle before its name", k and k[:2] == ["agent", "svg"], k)
+        check("terminal bar: the symbol comes right before the name",
+              page.evaluate("() => document.querySelector('#view .thead .kico')?.nextElementSibling?.tagName") == "B")
+        page.goto(f"{BASE}/#/project/{pid}/{sh}")
+        check("terminal bar: a shell's $", wait_kind(page, "#view .thead", "shell"))
+        page.screenshot(path=f"{OUT}/kinds-terminal.png")
+
+        # The jump list.
+        page.goto(f"{BASE}/#/project/{pid}")
+        page.wait_for_selector(card_sh)
+        page.keyboard.press("Control+k")
+        page.wait_for_selector(".palette input")
+        page.fill(".palette input", "k-")
+        page.wait_for_function("() => document.querySelectorAll('.palette li a').length >= 2")
+        rows = page.evaluate("""() => [...document.querySelectorAll('.palette li a')].map(a => [a.querySelector(':scope > span:not(.kico)').firstChild.textContent.trim(),
+            a.querySelector('.kico.agent') ? 'agent' : a.querySelector('.kico.shell') ? 'shell' : 'none'])""")
+        got = dict(rows)
+        check("jump list: $ for the shell, the sparkle for the Claude", got.get("k-shell") == "shell" and got.get("k-claude") == "agent", rows)
+        page.screenshot(path=f"{OUT}/kinds-jump.png")
+        page.keyboard.press("Escape")
+        check("no page errors", not errors, errors)
+        page.close()
+
+        phone = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        phone.goto(f"{BASE}/#/projects")
+        phone.wait_for_selector(f'.trow.sess[data-sid="{ag}"]')
+        k1, k2 = kind(phone, f'.trow.sess[data-sid="{sh}"]'), kind(phone, f'.trow.sess[data-sid="{ag}"]')
+        check("phone: $ and the sparkle", k1 and k2 and k1[0] == "shell" and k2[0] == "agent", (k1, k2))
+        phone.screenshot(path=f"{OUT}/kinds-phone.png")
+        browser.close()
+finally:
+    for s in (sh, ag):
+        call("DELETE", f"/api/sessions/{s}")
+    call("DELETE", f"/api/projects/{pid}")
+
+print("ALL OK" if not fails else f"{len(fails)} FAILED: {fails}")
+sys.exit(1 if fails else 0)

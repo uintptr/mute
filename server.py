@@ -59,7 +59,16 @@ DTACH = shutil.which("dtach")
 GH = shutil.which("gh")
 # launchd sets no $SHELL, so fall back to the login shell from the user database.
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
-HOST = socket.gethostname().split(".")[0]
+HOST = socket.gethostname().split(".")[0]  # the real one: also what the Host header may name (allowed_host)
+# What the page set for this mute, in <state>/settings.json: "name", what the page calls this
+# computer instead of its hostname (asked for on 2026-12-17). See my_name and api_here.
+SETTINGS: dict[str, Any] = {}
+
+
+def my_name() -> str:
+    return str(SETTINGS.get("name") or HOST)
+
+
 # What happened, for troubleshooting: <state>/mute.log and the terminal mute runs in (see setup_logging).
 log = logging.getLogger("mute")
 
@@ -295,7 +304,7 @@ def snapshot() -> dict[str, Any]:
     projects = [project_view(p) for p in sorted(PROJECTS.values(), key=lambda p: p["created"])]
     far_sessions, far_projects = remote_parts()  # other computers', ids ending in @<name>
     snap = {
-        "type": "state", "host": HOST, "now": now(),
+        "type": "state", "host": HOST, "name": my_name(), "now": now(),
         "sessions": sessions + far_sessions,
         "projects": projects + far_projects,
         "notes": NOTES[-100:][::-1], "agents": AVAILABLE,
@@ -3021,6 +3030,30 @@ def load_hosts() -> None:
             HOSTS[name] = Remote(name, str(entry["ssh"]))
 
 
+async def api_here(request: web.Request) -> web.Response:
+    """PATCH {name}: what the page calls this computer (the top bar, the tab's title, "Projects @
+    name"); empty gives back its hostname. Only shown: the hostname stays what mute checks the
+    Host header against, and the other computers keep the names they were added with."""
+    body = await body_json(request)
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise web.HTTPBadRequest(text="name must be text")
+    name = " ".join(name.split())
+    if len(name) > 40 or any(not c.isprintable() for c in name):
+        raise web.HTTPBadRequest(text="A name of 40 characters at most, letters and signs only")
+    if name.lower() in HOSTS:
+        raise web.HTTPConflict(text=f"There is already a computer called {name.lower()}")
+    was = my_name()
+    if name and name != HOST:
+        SETTINGS["name"] = name
+    else:
+        SETTINGS.pop("name", None)
+    write_json(STATE / "settings.json", SETTINGS)
+    log.info("this computer is called %s now (was %s), from %s", my_name(), was, client(request))
+    Bus.changed(save=False)
+    return web.json_response({"host": HOST, "name": my_name()})
+
+
 async def api_ssh_hosts(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(ssh_aliases))
 
@@ -3033,7 +3066,7 @@ async def api_host_add(request: web.Request) -> web.Response:
     name = str(body.get("name") or "").strip().lower() or host_name_for(ssh)
     if not HOST_NAME.match(name):
         raise web.HTTPBadRequest(text="A computer's name takes a-z, 0-9 and -, up to 31 characters")
-    if name == HOST.lower():
+    if name in (HOST.lower(), my_name().lower()):
         raise web.HTTPBadRequest(text=f"{name} is this computer's own name: pick another")
     if name in HOSTS:
         raise web.HTTPConflict(text=f"There is already a computer called {name}")
@@ -4041,6 +4074,8 @@ def write_hook_settings() -> None:
 async def on_startup(app: web.Application) -> None:
     metas = read_json(STATE / "sessions.json", {})
     PROJECTS.update(read_json(STATE / "projects.json", {}))
+    saved = read_json(STATE / "settings.json", {})
+    SETTINGS.update(saved if isinstance(saved, dict) else {})
     for p in PROJECTS.values():  # saved before projects could nest
         p.setdefault("parent", "")
         p.setdefault("order", p.get("created", 0))
@@ -4211,6 +4246,7 @@ def main() -> None:
         web.get("/api/projects/{id}/checklog", api_check_log),
         web.get("/ws/events", ws_events),
         web.get("/ws/term/{id}", ws_term),
+        web.patch("/api/here", api_here),
         web.get("/api/hosts/ssh", api_ssh_hosts),
         web.post("/api/hosts", api_host_add),
         web.delete("/api/hosts/{name}", api_host_remove),

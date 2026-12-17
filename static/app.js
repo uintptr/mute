@@ -122,6 +122,9 @@ const proj = id => S.projects.find(p => p.id === id);
 // Other computers (Add a computer): their sessions and projects come with `host` (their name),
 // and ids ending in @<name>. Here: '' is this computer.
 const hostOf = x => (x && typeof x === 'object' ? x.host : String(x || '').split('@')[1]) || '';
+// What this computer is called: the name given on the page (double-click it in the top bar), else
+// its hostname. S.host stays the hostname.
+const myName = () => S.name || S.host || '';
 const remoteHost = name => (S.hosts || []).find(h => h.name === name);
 const hostQuery = host => (host ? `?host=${encodeURIComponent(host)}` : '');
 const hostFolder = host => (host ? remoteHost(host)?.default_folder || '~' : S.default_folder || '');
@@ -412,7 +415,13 @@ function render() {
   if (wide.matches && !location.hash.replace(/^#\/?/, '')) { location.replace('#/projects'); return; }  // a computer's home: the projects
   if (wide.matches && route.name === 'project' && route.sub && isFull(route.sub) && sess(route.sub)) { location.replace(`#/t/${route.sub}`); return; }  // put in full screen: it stays so
   const { decisions, review } = inbox();
-  $('#host').textContent = S.host;
+  const host = $('#host');
+  if (renaming?.kind === 'host') {
+    if (!host.querySelector('input')) host.innerHTML = renameInput(myName(), 'This computer\'s name in mute; empty gives back its hostname', 'maxlength="40"');
+  } else {
+    host.textContent = myName();
+    host.title = `${myName()}: this computer${S.name && S.name !== S.host ? `, ${S.host} by its hostname` : ''} (double-click to rename)`;
+  }
   const badge = $('#n-needs');
   badge.textContent = decisions.length;
   badge.hidden = !decisions.length;
@@ -470,7 +479,7 @@ function render() {
 }
 
 function afterRender(needs) {
-  document.title = `${needs ? `(${needs}) ` : ''}mute · ${S.host}`;
+  document.title = `${needs ? `(${needs}) ` : ''}mute · ${myName()}`;
   setFavicon(needs);
   for (const sel of $$('select[data-value]')) sel.value = sel.dataset.value;
   const slot = $('#tslot');
@@ -503,7 +512,7 @@ function statusBar() {
       + `<span class="sb">${esc(STAGES.find(([k]) => k === p.stage)?.[1] || p.stage)}</span>`;
   }
   const away = (S.hosts || []).filter(h => h.state !== 'online');
-  return `<span class="sb host">${esc(S.host)}</span>
+  return `<span class="sb host">${esc(myName())}</span>
     ${away.map(h => `<span class="sb" title="${esc(`${h.name}: ${h.state}${h.detail ? ` (${h.detail})` : ''}`)}"><span class="dot ${h.state === 'offline' ? 'needs' : 'work'}"></span>${esc(h.name)} ${esc(h.state)}</span>`).join('')}
     ${part('#/inbox', 'needs', n('needs'), 'need you')}
     ${part('#/inbox', 'done', review.length, 'to review')}
@@ -773,9 +782,18 @@ function projectRow(p, depth) {
   return row + (open ? children.map(c => projectRow(c, depth + 1)).join('') + ss.map(s => sessionLeaf(s, depth + 1)).join('') : '');
 }
 
+// What a session runs, as the symbol before its name, where a dot was (asked for on 2026-12-17:
+// shells and agents looked alike): $ for a shell, a sparkle for an agent (Claude, opencode, …),
+// in its state's colour. It follows what runs now: a shell where Claude starts shows the
+// sparkle until Claude exits.
+const SPARKLE = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0C6.6 3.6 8.4 5.4 12 6C8.4 6.6 6.6 8.4 6 12C5.4 8.4 3.6 6.6 0 6C3.6 5.4 5.4 3.6 6 0Z" fill="currentColor"/></svg>';
+function kindIcon(s) {
+  return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}">${s.agent ? SPARKLE : '$'}</span>`;
+}
+
 function sessionLeaf(s, depth) {
   const sel = (['t', 'sessions', 'inbox'].includes(route.name) && route.id === s.id) || (route.name === 'project' && route.sub === s.id);
-  const dot = `<span class="dot ${BUCKET_CLS[s.bucket]}"></span>`;
+  const dot = kindIcon(s);
   const edit = editing('session', s.id);
   const c = tint(s);
   return `<div class="trow sess${sel ? ' sel' : ''}${c.cls}" style="--d:${depth}${c.style}" draggable="${!edit}" data-drag="session" data-sid="${s.id}" data-key="ts-${s.id}${edit ? '-edit' : ''}">
@@ -862,7 +880,7 @@ function editing(kind, id) {
 }
 
 function startRename(kind, id, where = wide.matches ? 'side' : 'view') {
-  if (!(kind === 'session' ? sess(id) : proj(id))) return;
+  if (kind !== 'host' && !(kind === 'session' ? sess(id) : proj(id))) return;
   renaming = { kind, id, where, hold: false };
   render();
   renaming.hold = true;
@@ -875,11 +893,18 @@ function startRename(kind, id, where = wide.matches ? 'side' : 'view') {
 // A row that can be renamed in place: in the Explorer (.trow), or a session row (.srow)
 // in Sessions by state, a project's page or the project overview.
 function renameTarget(el) {
+  if (el.closest?.('#host')) return { kind: 'host', id: '', where: 'host' };
   const folder = el.closest?.('[data-folder]');
   if (folder) return { kind: 'folder', id: folder.dataset.folder, where: 'view' };
   const row = el.closest?.('.trow, .srow[data-sid]');
   if (!row) return null;
   return { kind: row.dataset.drag || 'session', id: row.dataset.pid || row.dataset.sid, where: row.closest('#side') ? 'side' : 'view' };
+}
+
+// This computer's name; empty gives back its hostname.
+async function renameHere(name) {
+  const r = await act(api('PATCH', '/api/here', { name }), name && name !== S.host ? 'Renamed' : 'Back to its hostname');
+  if (r) { S.name = r.name; render(); }
 }
 
 async function finishRename(input, save) {
@@ -888,6 +913,12 @@ async function finishRename(input, save) {
   const { kind, id } = renaming;
   renaming = null;
   const name = input.value.trim();
+  if (kind === 'host') {
+    if (save && name !== input.defaultValue.trim()) await renameHere(name);
+    renderHeld = false;
+    render();
+    return;
+  }
   if (kind === 'folder') {
     // The server expands ~ and refuses a folder that doesn't exist; the toast says so.
     if (save && name !== input.defaultValue.trim()) {
@@ -961,11 +992,11 @@ function hostGroup(name) {
   const needs = shut ? S.sessions.filter(s => hostOf(s) === name && s.bucket === 'needs').length : 0;
   const how = `click to ${shut ? 'unfold' : 'fold'}, Alt+click for its projects too, right-click for more`;
   const tip = h ? `${name} · ssh ${h.ssh}${h.system ? ` · ${h.system}` : ''} · ${state}${h.detail ? `: ${h.detail}` : ''} (${how})`
-    : `${S.host}: this computer (${how})`;
+    : `${myName()}: this computer (${how})`;
   return `<div class="tsec host${shut ? ' shut' : ''}" data-act="fold-host" data-dropzone="top" data-host="${esc(name)}" data-key="th-${esc(name)}" title="${esc(tip)}">
-      <button type="button" class="tw" data-act="fold-host" data-host="${esc(name)}" aria-label="${shut ? 'Unfold' : 'Fold'} ${esc(name || S.host || 'this computer')}" aria-expanded="${!shut}">${CHEVRON}</button>
-      ${h ? `<span class="hdot ${esc(state)}"></span>` : ''}Projects @ <b class="hn">${esc(name || S.host || 'here')}</b><span>${count}</span>${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}<span class="spacer"></span>
-      <button type="button" class="ib small" data-act="host-menu" data-host="${esc(name)}" title="${esc(`More for ${name || S.host}`)}" aria-label="${esc(`More for ${name || S.host}`)}">⋯</button></div>
+      <button type="button" class="tw" data-act="fold-host" data-host="${esc(name)}" aria-label="${shut ? 'Unfold' : 'Fold'} ${esc(name || myName() || 'this computer')}" aria-expanded="${!shut}">${CHEVRON}</button>
+      ${h ? `<span class="hdot ${esc(state)}"></span>` : ''}Projects @ <b class="hn">${esc(name || myName() || 'here')}</b><span>${count}</span>${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}<span class="spacer"></span>
+      <button type="button" class="ib small" data-act="host-menu" data-host="${esc(name)}" title="${esc(`More for ${name || myName()}`)}" aria-label="${esc(`More for ${name || myName()}`)}">⋯</button></div>
     ${line ? `<p class="hstate ${esc(state)}" title="${esc(line)}">${esc(line)}</p>` : ''}
     ${h?.need ? `<div class="hlogin"><button type="button" class="btn small primary" data-act="host-login" data-host="${esc(name)}">Log in…</button></div>` : ''}
     ${state === 'online' && !shut ? `${tops.map(p => projectRow(p, 0)).join('') || '<p class="empty small">No projects yet.</p>'}
@@ -1043,7 +1074,7 @@ function projectsView() {
 
 function sessionRow(s, base = '#/t/', sel = '') {
   const href = typeof base === 'function' ? base(s) : base + s.id;
-  const dot = `<span class="dot ${BUCKET_CLS[s.bucket]}"></span>`;
+  const dot = kindIcon(s);
   const tail = `<span class="a">${esc(s.agent || s.fg || 'shell')}</span><span class="a">${age(s.since)}</span></span>
     <span class="r2">${esc(lineFor(s))}</span>`;
   const c = tint(s), style = c.style ? ` style="${c.style.slice(1)}"` : '';
@@ -1186,7 +1217,7 @@ function termPane(s, embedded = false) {
   const head = `<div class="thead${c.cls}"${c.style ? ` style="${c.style.slice(1)}"` : ''}>
     <a class="btn ghost small phone-only" href="${p ? `#/project/${esc(p.id)}` : '#/projects'}" title="${esc(p ? `Back to ${p.name}` : 'Back to the projects')}">←</a>
     ${p && !embedded ? `<a class="small muted wide-only" href="#/project/${p.id}/${s.id}" data-full="0" data-sid="${s.id}" title="Back to the project, with this terminal in it">${esc(projPath(p))}</a><span class="muted wide-only">›</span>` : ''}
-    <b>${esc(s.label)}</b>${chip(s)}<span class="muted small wide-only">${esc(s.agent || s.fg || 'shell')} · ${esc(showPath(s.cwd, hostOf(s)))}</span>
+    ${kindIcon(s)}<b>${esc(s.label)}</b>${chip(s)}<span class="muted small wide-only">${esc(s.agent || s.fg || 'shell')} · ${esc(showPath(s.cwd, hostOf(s)))}</span>
     <span class="spacer"></span>
     ${embedded ? '' : `<label class="small muted wide-only">Project <select data-change="move" data-sid="${s.id}" data-value="${s.project}"><option value="">None</option>${projOptions('', '', hostOf(s))}</select></label>`}
     <span class="wide-only btnrow">${pinBtns}</span>
@@ -1662,7 +1693,7 @@ dlg.addEventListener('close', closeFolders);
 function hostField(host) {
   const hosts = S.hosts || [];
   if (!hosts.length) return '';
-  return `<label class="field">Computer<select name="host" data-rehost><option value="">${esc(S.host || 'this computer')}</option>
+  return `<label class="field">Computer<select name="host" data-rehost><option value="">${esc(myName() || 'this computer')}</option>
     ${hosts.map(h => `<option value="${esc(h.name)}" ${h.name === host ? 'selected' : ''} ${h.state === 'online' ? '' : 'disabled'}>${esc(h.name)}${h.state === 'online' ? '' : ` (${esc(h.state)})`}</option>`).join('')}</select></label>`;
 }
 
@@ -1889,7 +1920,7 @@ document.addEventListener('click', e => { lastPoint = { x: e.clientX, y: e.clien
 function hostMenu(name, x, y) {
   const h = name ? remoteHost(name) : null;
   if (name && !h) return;
-  const label = name || S.host || 'this computer';
+  const label = name || myName() || 'this computer';
   const online = !h || h.state === 'online';
   openMenu(x, y, `<div class="mhead">${esc(label)}${h ? `<small> · ssh ${esc(h.ssh)} · ${esc(h.state)}</small>` : ''}</div>
     ${online ? menuItem('new-shell', `New shell on ${label}`, { host: name }) + menuItem('new-session', `New session on ${label}…`, { host: name })
@@ -1897,7 +1928,7 @@ function hostMenu(name, x, y) {
     ${h ? `${online ? '<hr>' : ''}${online ? '' : menuItem('host-login', 'Log in…', { host: name })}${menuItem('reconnect-host', h.state === 'online' ? 'Reconnect' : 'Try again now', { host: name })}
       ${h.by_password ? menuItem('host-logout', 'Log out (end the password login)', { host: name }) : ''}
       ${h.fixed ? '<div class="mlabel">Set in the config: remove it there</div>' : menuItem('remove-host', 'Remove computer…', { host: name }, '', 'danger')}`
-      : `<hr>${menuItem('add-computer', 'Add a computer…', {})}`}`);
+      : `<hr>${menuItem('rename-here', 'Rename this computer…', {})}${menuItem('add-computer', 'Add a computer…', {})}`}`);
 }
 
 // Log in to another computer that refuses your key, or that ssh has no host key for yet: its
@@ -1943,7 +1974,7 @@ async function checkLogDialog(pid, url) {
 
 function openJump() {
   const entries = [
-    ...S.sessions.map(s => ({ href: openHref(s), text: s.label, sub: lineFor(s), cls: BUCKET_CLS[s.bucket], kind: (proj(s.project)?.name || 'session') + (s.host ? ` @ ${s.host}` : '') })),
+    ...S.sessions.map(s => ({ href: openHref(s), text: s.label, sub: lineFor(s), icon: kindIcon(s), kind: (proj(s.project)?.name || 'session') + (s.host ? ` @ ${s.host}` : '') })),
     ...S.projects.map(p => ({ href: `#/project/${p.id}`, text: p.name, sub: p.blocker, cls: (HOLDERS[p.holder] || HOLDERS.idle)[1], kind: `project${p.host ? ` @ ${p.host}` : ''}` })),
   ];
   openDialog(`<form class="palette" data-form="jump"><input name="q" placeholder="Jump to a session or project" autocomplete="off" autofocus aria-label="Search"><ul></ul></form>`);
@@ -1953,7 +1984,7 @@ function openJump() {
     const q = input.value.trim().toLowerCase();
     shown = entries.filter(e => !q || `${e.text} ${e.sub} ${e.kind}`.toLowerCase().includes(q)).slice(0, 30);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
-    ul.innerHTML = shown.map((e, i) => `<li><a href="${e.href}" class="${i === sel ? 'on' : ''}"><span class="dot ${e.cls}"></span><span>${esc(e.text)} <span class="muted small">${esc(e.sub)}</span></span><span class="k">${esc(e.kind)}</span></a></li>`).join('')
+    ul.innerHTML = shown.map((e, i) => `<li><a href="${e.href}" class="${i === sel ? 'on' : ''}">${e.icon || `<span class="dot ${e.cls}"></span>`}<span>${esc(e.text)} <span class="muted small">${esc(e.sub)}</span></span><span class="k">${esc(e.kind)}</span></a></li>`).join('')
       || '<li class="empty">Nothing matches.</li>';
   };
   input.addEventListener('input', () => { sel = 0; draw(); });
@@ -2023,6 +2054,10 @@ const ACTIONS = {
   'new-session': d => newSessionDialog('project' in d || 'agent' in d || 'host' in d ? d : here()),
   'new-shell': d => newShell('project' in d ? { project: d.project, cwd: '', host: hostOf(d.project) } : 'host' in d ? { project: '', cwd: '', host: d.host } : here()),
   'add-computer': () => addComputerDialog(),
+  'rename-here': async () => {
+    const name = await askText('Rename this computer', `Its name in mute; empty gives back its hostname, ${S.host}`, myName());
+    if (name !== null && name.trim() !== myName()) renameHere(name.trim());
+  },
   'host-menu': d => hostMenu(d.host, lastPoint.x, lastPoint.y),
   'host-login': d => loginDialog(d.host),
   'host-logout': d => act(api('POST', `/api/hosts/${encodeURIComponent(d.host)}/logout`), `Logged out of ${d.host}`),

@@ -2,7 +2,7 @@
 
 An IDE for LLM sessions. mute runs many Claude Code, opencode and Codex sessions at once, in one browser page laid out like VS Code or Zed: your projects and their sessions in an Explorer on the left, the session you picked in the middle, and a status bar that counts what needs you.
 
-![The projects overview: the Explorer on the left, with projects, sub-projects and their sessions, each with a dot for its state; the projects' cards on the right, with their pull requests; the status bar counting what needs you](docs/projects.png)
+![The projects overview: the Explorer on the left, with projects, sub-projects and their sessions, each with $ (a shell) or a sparkle (Claude) in its state's colour; the projects' cards on the right, with their pull requests; the status bar counting what needs you](docs/projects.png)
 
 - **See who needs you.** Each session says whether it needs you (a permission, a question, a plan to approve), is working, is waiting on something outside (CI, a review), or has finished.
 - **Answer from the page.** Allow, deny or pick an answer in the Inbox, with what the agent said before asking.
