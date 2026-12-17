@@ -85,6 +85,9 @@ CLAUDE_DIR: Path | None = None
 CLAUDE_VERSION = ""
 CLAUDE_ARGS = ""
 CLAUDE_STATE: dict[str, str] = {"state": "", "detail": ""}
+CLAUDE_TASK: asyncio.Task[None] | None = None  # install_claude, started again for a new version
+# A Claude version, as `claude --version` gives it and as it goes into a URL and a folder name.
+CLAUDE_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*")
 # Sessions are brought back after the computer restarts (restore_sessions). STOPPING: mute is
 # stopping, so sessions that end now are kept; GONE: sessions that ended on their own, kept in
 # sessions.json for ENDED_GRACE seconds in case mute is about to stop too.
@@ -541,6 +544,8 @@ class Session:
         self.cwd: str = meta.get("cwd", "")
         self.created: float = meta.get("created", now())
         self.order: float = meta.get("order", self.created)  # among its project's sessions (dragged in the page)
+        self.color: str = meta.get("color", "")  # #rrggbb chosen in the page, or ""
+        self.full: bool = meta.get("full", False)  # opens full screen on wide screens (its Full screen button)
         self.agent: str = meta.get("agent", "")        # the agent reporting through hooks
         self.hooks: bool = meta.get("hooks", False)    # hook events are arriving
         self.claude_id: str = meta.get("claude_id", "")
@@ -584,7 +589,7 @@ class Session:
     # -- persistence and view
 
     def meta(self) -> dict[str, Any]:
-        keys = ("name", "project", "cwd", "created", "order", "agent", "fg_agent", "hooks", "claude_id", "transcript",
+        keys = ("name", "project", "cwd", "created", "order", "color", "full", "agent", "fg_agent", "hooks", "claude_id", "transcript",
                 "state", "since", "need", "pin", "seen", "snooze", "activity", "last_message",
                 "last_prompt", "queued", "todos", "notified", "log")
         meta = {k: getattr(self, k) for k in keys}
@@ -608,7 +613,8 @@ class Session:
     def view(self) -> dict[str, Any]:
         return {
             "id": self.id, "name": self.name, "label": self.label(), "project": self.project,
-            "cwd": self.cwd, "created": self.created, "order": self.order, "agent": self.agent or self.fg_agent,
+            "cwd": self.cwd, "created": self.created, "order": self.order, "color": self.color,
+            "full": self.full, "agent": self.agent or self.fg_agent,
             "hooks": self.hooks, "fg": self.fg, "title": self.title, "state": self.state,
             "since": self.since, "need": self.need, "pin": self.pin, "seen": self.seen,
             "snooze": self.snooze, "activity": self.activity,
@@ -1486,10 +1492,7 @@ def update_project(p: dict[str, Any], body: dict[str, Any]) -> None:
         except (TypeError, ValueError):
             raise web.HTTPBadRequest(text="order must be a number")
     if "color" in body:  # shown on its folder in the explorer; "" for none
-        color = str(body["color"] or "").strip().lower()
-        if color and not re.fullmatch(r"#[0-9a-f]{6}", color):
-            raise web.HTTPBadRequest(text="color must look like #rrggbb")
-        p["color"] = color
+        p["color"] = body_color(body)
     if body.get("seen"):
         p["seen_at"] = now()
     if not p["name"]:
@@ -2003,7 +2006,8 @@ UV_RELEASES = "https://github.com/astral-sh/uv/releases/download"
 REMOTE_DEFAULTS: dict[str, Any] = {
     "dir": ".mute-remote",        # on each computer, in its home folder
     "ssh": "ssh",                 # the ssh program
-    "claude_version": "",         # "" = the one that runs here; "none" = leave Claude out
+    "claude_version": "",         # "" = the one that runs here, followed as it updates; "none" = leave Claude out
+    "claude_downloads": CLAUDE_DOWNLOADS,  # where Claude is downloaded from there (tests use their own)
     "claude_files": ["*.md", "settings.json", "hooks", "commands", "agents", "skills", "output-styles", "statusline.*"],
     "claude_args": "",            # added to `claude` there, e.g. "--permission-mode bypassPermissions"
     "claude_token_file": "~/.config/mute/claude-token",  # a `claude setup-token` token, so they need no /login
@@ -2097,8 +2101,7 @@ async def uv_binary(system: str, machine: str) -> bytes:
     local = shutil.which("uv") or find_program("uv")
     if local and triple == uv_triple(platform.system(), platform.machine()):
         return Path(local).resolve().read_bytes()
-    code, out, _ = await run(local, "--version") if local else (1, "", "")
-    version = out.split()[1] if code == 0 and len(out.split()) > 1 else "latest"
+    version = await version_here("uv") or "latest"
     cached = STATE / "cache" / f"uv-{version}-{triple}" / "uv"
     if cached.exists():
         return cached.read_bytes()
@@ -2257,16 +2260,31 @@ def remote_config() -> bytes:
             f"[claude]\nhooks = {'true' if hooks_on() else 'false'}\n").encode()
 
 
-_CLAUDE_HERE = ""
+_HERE: dict[str, tuple[tuple[str, int], str]] = {}  # program -> ((real path, mtime), version)
 
 
-async def claude_version_here() -> str:
-    global _CLAUDE_HERE
-    if not _CLAUDE_HERE and (claude := find_program("claude")):
-        code, out, _ = await run(claude, "--version", timeout=20)
-        m = re.match(r"\s*(\d+\.\d+\.\d+\S*)", out) if code == 0 else None
-        _CLAUDE_HERE = m.group(1) if m else ""
-    return _CLAUDE_HERE
+async def version_here(name: str) -> str:
+    """The version of a program here ("2.1.351" for claude, "0.13.7" for uv), or "". It is asked
+    once per binary (its real path and mtime), so an update here is noticed for the cost of a
+    stat: Claude's own updater points ~/.local/bin/claude at the new version."""
+    program = find_program(name)
+    try:
+        real = os.path.realpath(program) if program else ""
+        key = (real, os.stat(real).st_mtime_ns) if real else ("", 0)
+    except OSError:
+        key = ("", 0)
+    if not key[0]:
+        return ""
+    if _HERE.get(name, (None, ""))[0] != key:
+        code, out, _ = await run(program, "--version", timeout=20)
+        m = re.search(r"(?:^|\s)v?(\d+\.\d+\.\d+\S*)", out) if code == 0 else None
+        _HERE[name] = (key, m.group(1) if m else "")
+    return _HERE[name][1]
+
+
+async def claude_wanted() -> str:
+    """The Claude for other computers: the config's claude_version, or the one that runs here."""
+    return str(remote_settings()["claude_version"] or "").strip() or await version_here("claude") or "none"
 
 
 # -- the remote side: installing Claude there
@@ -2309,21 +2327,36 @@ def write_rcfile() -> None:
 
 
 def claude_bin_dir() -> str:
+    """(The remote side.) The folder put in front of its sessions' PATH: its `claude` is a link to
+    the version installed last, so a shell started before an update runs the new one next time."""
     if not REMOTE or not CLAUDE_DIR or not CLAUDE_VERSION or CLAUDE_VERSION == "none":
         return ""
-    return str(CLAUDE_DIR / CLAUDE_VERSION)
+    return str(CLAUDE_DIR / "bin")
+
+
+def claude_wanted_here() -> bool:
+    """(The remote side.) Whether mute installs Claude here."""
+    return bool(REMOTE and CLAUDE_DIR and CLAUDE_VERSION and CLAUDE_VERSION != "none")
 
 
 async def install_claude() -> None:
-    """The Claude asked for, from Anthropic's downloads, checked against the manifest's sha256
-    (as claude.ai/install.sh does); older ones are removed once it is in place."""
+    """(The remote side.) The Claude asked for (CLAUDE_VERSION), from Anthropic's downloads,
+    checked against the manifest's sha256 (as claude.ai/install.sh does), into a folder of its
+    own; then bin/claude points to it (asked for on 2026-12-16: Claude follows the other side's
+    as it updates). A Claude already running keeps the binary it started with: the version
+    `claude` pointed to before stays for it, and older ones are removed, as Claude's own updater
+    does with its versions."""
     import hashlib
     import urllib.request
 
     global AVAILABLE
-    if not claude_bin_dir():
+    version = CLAUDE_VERSION
+    if not claude_wanted_here() or not CLAUDE_DIR:
         return
-    target = Path(claude_bin_dir()) / "claude"
+    link = CLAUDE_DIR / "bin" / "claude"
+    before = os.readlink(link) if link.is_symlink() else ""  # ../<version>/claude
+    target = CLAUDE_DIR / version / "claude"
+    what = f"updating Claude to {version}" if before else f"downloading Claude {version}"
     while not target.exists():
         plat = claude_platform()
         if not plat:
@@ -2334,18 +2367,18 @@ async def install_claude() -> None:
         tls = tls_context()
 
         def fetch() -> None:
-            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{CLAUDE_VERSION}/manifest.json", timeout=30, context=tls) as r:
+            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{version}/manifest.json", timeout=30, context=tls) as r:
                 entry = json.load(r)["platforms"][plat]
             size, h, got = int(entry.get("size") or 0), hashlib.sha256(), 0
             target.parent.mkdir(parents=True, exist_ok=True)
             part = target.with_name("claude.part")
-            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{CLAUDE_VERSION}/{plat}/claude", timeout=60, context=tls) as r, part.open("wb") as f:
+            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{version}/{plat}/claude", timeout=60, context=tls) as r, part.open("wb") as f:
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
                     h.update(chunk)
                     got += len(chunk)
                     if size:
-                        CLAUDE_STATE["detail"] = f"downloading Claude {CLAUDE_VERSION}: {got * 100 // size}%"
+                        CLAUDE_STATE["detail"] = f"{what}: {got * 100 // size}%"
                         loop.call_soon_threadsafe(Bus.changed, False)
             if h.hexdigest() != entry["checksum"]:
                 part.unlink(missing_ok=True)
@@ -2353,22 +2386,55 @@ async def install_claude() -> None:
             part.chmod(0o755)
             part.replace(target)
 
-        CLAUDE_STATE.update(state="installing", detail=f"downloading Claude {CLAUDE_VERSION}")
+        CLAUDE_STATE.update(state="installing", detail=what)
         Bus.changed(save=False)
-        log.info("installing Claude %s (%s) in %s", CLAUDE_VERSION, plat, target.parent)
+        log.info("installing Claude %s (%s) in %s", version, plat, target.parent)
         try:
             await asyncio.to_thread(fetch)
         except Exception as e:  # noqa: BLE001 - say so, and try again later
-            CLAUDE_STATE.update(state="error", detail=f"Claude {CLAUDE_VERSION}: {short(e, 200)}")
-            log.warning("installing Claude %s failed: %s", CLAUDE_VERSION, e)
+            CLAUDE_STATE.update(state="error", detail=f"Claude {version}: {short(e, 200)}")
+            log.warning("installing Claude %s failed: %s", version, e)
             Bus.changed(save=False)
             await asyncio.sleep(600)
-    for old in CLAUDE_DIR.iterdir() if CLAUDE_DIR else []:
-        if old.is_dir() and old.name != CLAUDE_VERSION:
+    want = f"../{version}/claude"
+    if before != want:  # a new link put in place of the old one: never a moment without claude
+        link.parent.mkdir(parents=True, exist_ok=True)
+        tmp = link.with_name("claude.new")
+        tmp.unlink(missing_ok=True)
+        tmp.symlink_to(want)
+        tmp.replace(link)
+        log.info("claude is now Claude %s%s", version, f" (was {before.split('/')[1]})" if before.count("/") == 2 else "")
+    keep = {version, "bin"} | ({before.split("/")[1]} if before.count("/") == 2 else set())
+    for old in CLAUDE_DIR.iterdir():
+        if old.is_dir() and old.name not in keep:
             shutil.rmtree(old, ignore_errors=True)
     AVAILABLE = [a for a in ("claude", "opencode", "codex") if find_program(a) or (a == "claude" and target.exists())]
-    CLAUDE_STATE.update(state="ready", detail=f"Claude {CLAUDE_VERSION}")
+    CLAUDE_STATE.update(state="ready", detail=f"Claude {version}")
     Bus.changed(save=False)
+
+
+def start_install_claude() -> None:
+    """(The remote side.) install_claude for CLAUDE_VERSION, in place of one still at another."""
+    global CLAUDE_TASK
+    if CLAUDE_TASK and not CLAUDE_TASK.done():
+        CLAUDE_TASK.cancel()
+    CLAUDE_TASK = asyncio.create_task(install_claude())
+
+
+async def api_remote_claude(request: web.Request) -> web.Response:
+    """(The remote side.) The Claude the other side runs now. Installed beside the one here, and
+    `claude` points to it once it is: sessions running keep theirs."""
+    global CLAUDE_VERSION
+    version = str((await body_json(request)).get("version") or "").strip()
+    if not CLAUDE_VERSION_RE.fullmatch(version):
+        raise web.HTTPBadRequest(text="version must look like 2.1.351")
+    if not CLAUDE_DIR:
+        raise web.HTTPConflict(text="mute here installs no Claude (no --claude-dir)")
+    if version != CLAUDE_VERSION:
+        log.info("Claude %s asked for (was %s)", version, CLAUDE_VERSION or "none")
+        CLAUDE_VERSION = version
+        start_install_claude()
+    return web.json_response({"version": CLAUDE_VERSION, **CLAUDE_STATE})
 
 
 # -- this side: one Remote per other computer
@@ -2435,6 +2501,8 @@ class Remote:
         self.task: asyncio.Task[None] | None = None
         self.tunnel: asyncio.subprocess.Process | None = None
         self.http: aiohttp.ClientSession | None = None
+        self.claude_sent = ""  # the Claude version mute there was last told to run
+        self.claude_failed: tuple[str, float] = ("", 0)  # one it refused, and when to try again
         self.wake = asyncio.Event()
 
     @property
@@ -2646,7 +2714,7 @@ class Remote:
         self.set("connecting", f"ssh {self.ssh}" + (" (logged in with a password)" if self.by_password else ""))
         out = await self.ssh_run(f'D={self.dir}; V={version}\n'
                                  'echo "home=$HOME"; echo "os=$(uname -s)"; echo "arch=$(uname -m)"\n'
-                                 '[ -f "$D/bin/$V/server.py" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo uv=1\nexit 0', timeout=60)
+                                 '[ -f "$D/bin/$V/server.py" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo "uv=$("$D/tools/uv" --version 2>/dev/null || echo ?)"\nexit 0', timeout=60)
         self.info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         if not self.info.get("home"):
             raise RuntimeError(f"ssh {self.ssh}: no answer from its shell")
@@ -2655,17 +2723,25 @@ class Remote:
             await self.ssh_run(f'D={self.dir}; V={version}; mkdir -p "$D/bin" && chmod 700 "$D" && cd "$D/bin" && '
                                'rm -rf "$V.tmp" && mkdir "$V.tmp" && tar -xzf - -C "$V.tmp" && rm -rf "$V" && mv "$V.tmp" "$V" && '
                                'for old in */; do [ "$old" = "$V/" ] || rm -rf "$old"; done', data, timeout=300)
-        if self.info.get("uv") != "1":
-            self.set("deploying", "copying uv")
+        # uv: copied when missing, and again when this one's version changed (asked for on
+        # 2026-12-16). A new file in place of the old: the uv running mute there keeps its own,
+        # and mute there runs on the new one from its next start.
+        there, here = self.info.get("uv", ""), await version_here("uv")
+        old = there.split()[1] if len(there.split()) > 1 else ""
+        if not there or (here and old != here):
+            self.set("deploying", "copying uv" if not there else f"updating uv to {here}")
             uv = await uv_binary(self.info.get("os", ""), self.info.get("arch", ""))
-            await self.ssh_run(f'D={self.dir}; mkdir -p "$D/tools" && chmod 700 "$D" && tar -xzf - -C "$D/tools"',
+            await self.ssh_run(f'D={self.dir}; mkdir -p "$D/tools" && chmod 700 "$D" && rm -rf "$D/tools/new" && mkdir "$D/tools/new" && '
+                               'tar -xzf - -C "$D/tools/new" && mv -f "$D/tools/new/uv" "$D/tools/uv" && rmdir "$D/tools/new"',
                                tar_bytes([("uv", uv, 0o755)]), timeout=300)
+            if there:
+                log.info("computer %s: uv %s there now (was %s), from mute's next start there", self.name, here, old or there)
         # Every time: the Claude settings files and the config (small), then start it unless it runs.
         self.set("starting", "starting mute there (the first time, uv downloads Python)")
         await self.ssh_run(f'D={self.dir}; mkdir -p "$D/claude" && chmod 700 "$D" && tar -xzf - -C "$D"',
                            tar_bytes([("config.toml", remote_config(), 0o644),
                                       *claude_settings_files(f'{self.info["home"]}/{str(cfg["dir"]).strip("/")}/claude')]))
-        claude = str(cfg["claude_version"] or "").strip() or await claude_version_here() or "none"
+        claude = await claude_wanted()
         token = ""
         if cfg["claude_token_file"]:
             try:
@@ -2676,7 +2752,8 @@ class Remote:
             except OSError as e:
                 log.warning("[remote] claude_token_file: %s", e)
         args = ["--remote", "--state", '"$D/state"', "--config", '"$D/config.toml"',
-                "--claude-dir", '"$D/claude-bin"', "--claude-version", shlex.quote(claude)]
+                "--claude-dir", '"$D/claude-bin"', "--claude-version", shlex.quote(claude),
+                "--claude-downloads", shlex.quote(str(cfg["claude_downloads"]))]
         if cfg["claude_args"]:
             args += ["--claude-args", shlex.quote(str(cfg["claude_args"]))]
         start = f'''D={self.dir}; V={version}
@@ -2737,6 +2814,8 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
             raise RuntimeError("the SSH tunnel did not open")
         self.http = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(self.sock)),
                                           timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+        self.claude_sent, self.claude_failed = "", ("", 0)
+        await self.push_claude()  # mute there may have been started for an older one
         if claude != "none" and (prefs := await asyncio.to_thread(claude_state_prefs)):
             try:  # this side's Claude preferences, so Claude there starts as it does here
                 async with self.http.post("http://localhost/api/remote/claude-state", json=prefs,
@@ -2763,11 +2842,37 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
             finally:
                 pinger.cancel()
 
-    @staticmethod
-    async def _ping(ws: aiohttp.ClientWebSocketResponse) -> None:
+    async def _ping(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while True:
             await asyncio.sleep(15)
             await ws.send_str("ping")
+            try:
+                await self.push_claude()  # Claude updated here: there too
+            except Exception as e:  # noqa: BLE001 - the pings go on
+                log.warning("computer %s: Claude's version: %s", self.name, e)
+
+    async def push_claude(self) -> None:
+        """Tells mute there which Claude to run: the one here (or the config's). It installs it
+        beside the one it has and points `claude` there to it; the Claudes running keep theirs,
+        and the next one started gets it (asked for on 2026-12-16). Costs a stat when nothing
+        changed (version_here)."""
+        want = await claude_wanted()
+        if want == "none" or want == self.claude_sent or not self.http or not CLAUDE_VERSION_RE.fullmatch(want):
+            return
+        if self.claude_failed[0] == want and now() < self.claude_failed[1]:
+            return  # refused a moment ago: not again every 15 s
+        self.claude_failed = (want, now() + 600)
+        try:
+            async with self.http.post("http://localhost/api/remote/claude", json={"version": want},
+                                      timeout=aiohttp.ClientTimeout(total=20)) as r:
+                if r.status == 200:
+                    if self.claude_sent:
+                        log.info("computer %s: Claude %s there for the next ones (was %s)", self.name, want, self.claude_sent)
+                    self.claude_sent, self.claude_failed = want, ("", 0)
+                else:
+                    log.warning("computer %s: Claude %s: %s", self.name, want, short(await r.text(), 200))
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            log.warning("computer %s: Claude %s: %s", self.name, want, e)
 
     async def close_link(self) -> None:
         self.snap = None
@@ -3446,13 +3551,13 @@ async def restore_session(sid: str, meta: dict[str, Any]) -> None:
         cwd = (project_folder(project) if project else "") or default_folder() or str(Path.home())
         if not os.path.isdir(cwd):
             cwd = str(Path.home())
-    if command and claude_bin_dir():
+    if command and claude_wanted_here():
         for _ in range(300):  # on another computer, Claude may still be downloading
             if (Path(claude_bin_dir()) / "claude").exists():
                 break
             await asyncio.sleep(1)
     cut = bool(command) and meta.get("state") in ("working", "needs")
-    keep = {k: meta[k] for k in ("created", "order", "log", "last_message", "last_prompt", "todos", "size") if k in meta}
+    keep = {k: meta[k] for k in ("created", "order", "color", "full", "log", "last_message", "last_prompt", "todos", "size") if k in meta}
     keep["seen"] = False if cut else bool(meta.get("seen", True))
     if not is_alive(sock_path(sid)):
         sock_path(sid).unlink(missing_ok=True)
@@ -3467,6 +3572,15 @@ async def restore_session(sid: str, meta: dict[str, Any]) -> None:
     log.info("session %s (%s): brought back after a restart, %s%s", sid, s.label(),
              f"Claude resumed in conversation {cid}" if command else "as a shell", f" ({why})" if why else "")
     Bus.changed()
+
+
+def body_color(body: dict[str, Any]) -> str:
+    """A project's or session's colour from a request: #rrggbb, or "" for none. The page puts it
+    in a style attribute, so nothing else gets through."""
+    color = str(body["color"] or "").strip().lower()
+    if color and not re.fullmatch(r"#[0-9a-f]{6}", color):
+        raise web.HTTPBadRequest(text="color must look like #rrggbb")
+    return color
 
 
 async def api_session_update(request: web.Request) -> web.Response:
@@ -3489,6 +3603,12 @@ async def api_session_update(request: web.Request) -> web.Response:
         if not math.isfinite(order):
             raise web.HTTPBadRequest(text="order must be a number")
         s.order = order
+    if "color" in body:  # its row and terminal bar, tinted (asked for on 2026-12-16)
+        s.color = body_color(body)
+    if "full" in body:  # kept here rather than per browser (asked for on 2026-12-16)
+        if not isinstance(body["full"], bool):
+            raise web.HTTPBadRequest(text="full must be true or false")
+        s.full = body["full"]
     if "pin" in body:
         pin = body["pin"]
         by = "agent" if body.get("by") == "agent" else "you"
@@ -3514,7 +3634,7 @@ async def api_session_update(request: web.Request) -> web.Response:
     if "queued" in body and isinstance(body["queued"], list):
         s.queued = [short(x, 4000) for x in body["queued"]][:20]
     log.info("session %s (%s): changed %s", s.id, s.label(), ", ".join(
-        f"{k}={json.dumps(body[k])[:80]}" if k in ("name", "project", "pin", "seen", "snooze") else k for k in body))
+        f"{k}={json.dumps(body[k])[:80]}" if k in ("name", "project", "color", "full", "pin", "seen", "snooze") else k for k in body))
     Bus.changed()
     return web.json_response(s.view())
 
@@ -3950,7 +4070,7 @@ async def on_startup(app: web.Application) -> None:
     if dead:
         app["tasks"].append(asyncio.create_task(restore_sessions(dead)))
     if REMOTE:
-        app["tasks"].append(asyncio.create_task(install_claude()))
+        start_install_claude()
     else:
         load_hosts()
         for r in HOSTS.values():
@@ -4017,13 +4137,14 @@ def parse_args() -> argparse.Namespace:
                      help="listen on <state>/mute.sock instead of a port, and hold sessions with bin/mute-dtach")
     far.add_argument("--claude-version", default="", metavar="VERSION", help="the Claude Code to install there ('none': none)")
     far.add_argument("--claude-dir", type=Path, metavar="DIR", help="where that Claude goes, in a folder per version")
+    far.add_argument("--claude-downloads", default=CLAUDE_DOWNLOADS, metavar="URL", help="where Claude is downloaded from")
     far.add_argument("--claude-args", default="", metavar="ARGS", help="added to `claude` in its sessions")
     return p.parse_args()
 
 
 def main() -> None:
     global STATE, SOCKS, HOOKS_FILE, RCFILE, CONFIG_PATH, BIND, PORT, TOKEN, EXTRA_HOSTS, GH_POLL
-    global REMOTE, SOCKET_PATH, DTACH_CMD, CLAUDE_DIR, CLAUDE_VERSION, CLAUDE_ARGS
+    global REMOTE, SOCKET_PATH, DTACH_CMD, CLAUDE_DIR, CLAUDE_VERSION, CLAUDE_ARGS, CLAUDE_DOWNLOADS
     args = parse_args()
     BIND, PORT = args.address, args.port
     STATE = args.state.expanduser().resolve()
@@ -4041,6 +4162,7 @@ def main() -> None:
         REMOTE, SOCKET_PATH = True, STATE / "mute.sock"
         DTACH_CMD = [sys.executable, str(BIN / "mute-dtach")]
         CLAUDE_DIR, CLAUDE_VERSION = (args.claude_dir.expanduser() if args.claude_dir else None), args.claude_version.strip()
+        CLAUDE_DOWNLOADS = args.claude_downloads.rstrip("/")
         os.umask(0o077)
         for f in BIN.iterdir():  # mute-notify and mute-state run on mute's own Python there
             text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
@@ -4101,7 +4223,8 @@ def main() -> None:
         *[web.static(f"/plugins/{plugin.name}", folder) for plugin in PLUGINS.values() if (folder := plugin.static())],
     ])
     if REMOTE:
-        app.add_routes([web.post("/api/remote/claude-state", api_claude_state)])
+        app.add_routes([web.post("/api/remote/claude-state", api_claude_state),
+                        web.post("/api/remote/claude", api_remote_claude)])
         log.info("mute (remote side) on %s; Claude %s", SOCKET_PATH, CLAUDE_VERSION or "not installed by mute")
         web.run_app(app, path=str(SOCKET_PATH), print=None, tcp_keepalive=False)  # a socket file has no TCP
         return

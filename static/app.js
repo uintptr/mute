@@ -25,16 +25,46 @@ const stored = (k, dflt) => { try { const v = localStorage.getItem(`mute.${k}`);
 
 // A session put in full screen by its button (#/t/<id>) opens full screen from every link, until
 // its Exit full screen (asked for on 2026-12-16); other sessions keep opening in their project.
-// The ids, newest last, in this browser. The buttons say so in the click itself, before the hash
-// changes: render() sends #/project/<p>/<id> on to #/t/<id> while the id is here.
-const FULL_KEEP = 100;
-let fullIds = (() => { try { const v = JSON.parse(stored('full', '[]')); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } })();
-const isFull = sid => fullIds.includes(sid);
+// The server keeps it, as the session's `full` (asked for the same day: kept in the browser, it
+// was gone with the browser's data, and another browser did not know it). The buttons say so in
+// the click itself, before the hash changes: render() sends #/project/<p>/<id> on to #/t/<id>
+// while it is full. What was asked is held in `fullWant` until a snapshot agrees, so one sent
+// before the server had it can't take the page back.
+const fullWant = new Map();  // session id -> { on, until }
+// What this browser kept before the server did (`mute.full`): handed over by `adoptFull`, and
+// still read for a session whose server does not know `full` yet (a mute there not restarted).
+let fullOld = (() => { try { const v = JSON.parse(stored('full', '[]')); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } })();
+function isFull(sid) {
+  const w = fullWant.get(sid);
+  if (w) return w.on;
+  const s = sess(sid);
+  return s && 'full' in s ? !!s.full : fullOld.includes(sid);
+}
 function setFull(sid, on) {
   if (!sid || isFull(sid) === on) return;
-  fullIds = fullIds.filter(x => x !== sid);
-  if (on) fullIds = [...fullIds, sid].slice(-FULL_KEEP);
-  store('full', fullIds);
+  fullWant.set(sid, { on, until: Date.now() + 15000 });
+  act(api('PATCH', `/api/sessions/${sid}`, { full: on }));
+}
+// On each snapshot: what was asked and is now so (or long ago) is the server's again; what this
+// browser kept is sent to the server, and forgotten here once the server has it. A session gone
+// is forgotten too, unless it was on another computer not connected yet.
+function adoptFull() {
+  for (const [sid, w] of fullWant) if (Date.now() > w.until || !!sess(sid)?.full === w.on) fullWant.delete(sid);
+  if (!fullOld.length) return;
+  const online = new Set((S.hosts || []).filter(h => h.state === 'online').map(h => h.name));
+  fullOld = fullOld.filter(sid => {
+    const s = sess(sid);
+    if (!s) return sid.includes('@') && !online.has(sid.split('@').pop());
+    if (!('full' in s)) return true;  // its mute does not keep it yet
+    if (s.full) return false;
+    if (!fullWant.has(sid)) {
+      fullWant.set(sid, { on: true, until: Date.now() + 15000 });
+      api('PATCH', `/api/sessions/${sid}`, { full: true }).catch(() => {});
+    }
+    return true;
+  });
+  if (fullOld.length) store('full', fullOld);
+  else try { localStorage.removeItem('mute.full'); } catch { /* private mode */ }
 }
 document.addEventListener('click', e => {
   const a = e.target.closest?.('a[data-full]');
@@ -705,18 +735,24 @@ function folderIcon(p, open = false) {
   return `<span class="pico ${kind}"${c ? ` style="--pc:${c.color}"` : ''}>${FOLDER_ICON}${busy ? `<span class="sdot dot ${cls}"></span>` : ''}</span>`;
 }
 
-// Colour choices: radio swatches for a form, or buttons that set it at once (the menu).
-function swatches(current, { form = false, pid = '' } = {}) {
+// Colour choices: radio swatches for a form, or buttons that set it at once (the menus: a
+// project's, with pid, or a session's, with sid).
+function swatches(current, { form = false, pid = '', sid = '' } = {}) {
   const cur = isColor(current) ? current.toLowerCase() : '';
   const custom = cur && !PALETTE.includes(cur) ? cur : '';
+  const whose = sid ? `data-sid="${sid}"` : `data-pid="${pid}"`;
   const one = (c, title) => form
     ? `<label class="sw${c ? '' : ' none'}" style="--c:${c || 'transparent'}" title="${title}"><input type="radio" name="color" value="${c}" ${c === cur ? 'checked' : ''} aria-label="${title}"></label>`
-    : `<button type="button" class="sw${c ? '' : ' none'}${c === cur ? ' on' : ''}" style="--c:${c || 'transparent'}" data-act="set-color" data-pid="${pid}" data-color="${c}" title="${title}" aria-label="${title}"></button>`;
+    : `<button type="button" class="sw${c ? '' : ' none'}${c === cur ? ' on' : ''}" style="--c:${c || 'transparent'}" data-act="set-color" ${whose} data-color="${c}" title="${title}" aria-label="${title}"></button>`;
   const pick = form
     ? `<label class="sw custom${custom ? ' set' : ''}" style="--c:${custom || 'transparent'}" title="Any colour"><input type="radio" name="color" value="${custom}" data-custom ${custom ? 'checked' : ''} aria-label="Custom colour"><input type="color" value="${custom || '#7f8c9b'}" data-pick-color></label>`
-    : `<label class="sw custom${custom ? ' set on' : ''}" style="--c:${custom || 'transparent'}" title="Any colour"><input type="color" value="${custom || '#7f8c9b'}" data-change="color" data-pid="${pid}" aria-label="Custom colour"></label>`;
+    : `<label class="sw custom${custom ? ' set on' : ''}" style="--c:${custom || 'transparent'}" title="Any colour"><input type="color" value="${custom || '#7f8c9b'}" data-change="color" ${whose} aria-label="Custom colour"></label>`;
   return `<div class="swatches">${one('', 'No colour')}${PALETTE.map(c => one(c, c)).join('')}${pick}</div>`;
 }
+
+// A session's colour (asked for on 2026-12-16, as projects have): its rows and its terminal's
+// bar are tinted with it. Its status dot keeps the status colour.
+const tint = s => (isColor(s?.color) ? { cls: ' colored', style: `;--pc:${s.color}` } : { cls: '', style: '' });
 
 function projectRow(p, depth) {
   const children = kids(p.id);
@@ -741,10 +777,11 @@ function sessionLeaf(s, depth) {
   const sel = (['t', 'sessions', 'inbox'].includes(route.name) && route.id === s.id) || (route.name === 'project' && route.sub === s.id);
   const dot = `<span class="dot ${BUCKET_CLS[s.bucket]}"></span>`;
   const edit = editing('session', s.id);
-  return `<div class="trow sess${sel ? ' sel' : ''}" style="--d:${depth}" draggable="${!edit}" data-drag="session" data-sid="${s.id}" data-key="ts-${s.id}${edit ? '-edit' : ''}">
+  const c = tint(s);
+  return `<div class="trow sess${sel ? ' sel' : ''}${c.cls}" style="--d:${depth}${c.style}" draggable="${!edit}" data-drag="session" data-sid="${s.id}" data-key="ts-${s.id}${edit ? '-edit' : ''}">
     <span class="tw"></span>
     ${edit ? `<span class="tl">${dot}${renameInput(s.name || s.label, 'Session name; empty goes back to the terminal title')}</span>`
-      : `<a class="tl" href="${openHref(s)}" draggable="false" title="${esc(`${s.label} · ${s.agent || s.fg || 'shell'} · ${lineFor(s)} (double-click to rename)`)}">${dot}<span class="nm">${esc(s.label)}</span><span class="ds">${esc(lineFor(s))}</span></a>`}
+      : `<a class="tl" href="${openHref(s)}" draggable="false" title="${esc(`${s.label} · ${s.agent || s.fg || 'shell'} · ${lineFor(s)} (double-click to rename, right-click for colour and more)`)}">${dot}<span class="nm">${esc(s.label)}</span><span class="ds">${esc(lineFor(s))}</span></a>`}
     <span class="age">${age(s.since)}</span></div>`;
 }
 
@@ -1009,11 +1046,12 @@ function sessionRow(s, base = '#/t/', sel = '') {
   const dot = `<span class="dot ${BUCKET_CLS[s.bucket]}"></span>`;
   const tail = `<span class="a">${esc(s.agent || s.fg || 'shell')}</span><span class="a">${age(s.since)}</span></span>
     <span class="r2">${esc(lineFor(s))}</span>`;
+  const c = tint(s), style = c.style ? ` style="${c.style.slice(1)}"` : '';
   if (editing('session', s.id)) {
-    return `<div class="srow${sel === s.id ? ' sel' : ''}" data-sid="${s.id}" data-key="r-${s.id}-edit">
+    return `<div class="srow${sel === s.id ? ' sel' : ''}${c.cls}"${style} data-sid="${s.id}" data-key="r-${s.id}-edit">
       <span class="r1">${dot}${renameInput(s.name || s.label, 'Session name; empty goes back to the terminal title')}${tail}</div>`;
   }
-  return `<a class="srow${sel === s.id ? ' sel' : ''}" href="${href}" draggable="true" data-sid="${s.id}" data-key="r-${s.id}" title="${esc(s.label)} (double-click to rename)">
+  return `<a class="srow${sel === s.id ? ' sel' : ''}${c.cls}"${style} href="${href}" draggable="true" data-sid="${s.id}" data-key="r-${s.id}" title="${esc(s.label)} (double-click to rename, right-click for colour and more)">
     <span class="r1">${dot}<span class="lbl">${esc(s.label)}</span>${tail}</a>`;
 }
 
@@ -1144,7 +1182,8 @@ function termPane(s, embedded = false) {
     ? btn('unpin', `Back from ${s.pin.bucket}`, { sid: s.id }, 'small')
     : btn('pin-waiting', 'Waiting on…', { sid: s.id }, 'small') + btn('pin', 'Park', { sid: s.id, bucket: 'parked' }, 'small');
   const p = proj(s.project);
-  const head = `<div class="thead">
+  const c = tint(s);
+  const head = `<div class="thead${c.cls}"${c.style ? ` style="${c.style.slice(1)}"` : ''}>
     <a class="btn ghost small phone-only" href="${p ? `#/project/${esc(p.id)}` : '#/projects'}" title="${esc(p ? `Back to ${p.name}` : 'Back to the projects')}">←</a>
     ${p && !embedded ? `<a class="small muted wide-only" href="#/project/${p.id}/${s.id}" data-full="0" data-sid="${s.id}" title="Back to the project, with this terminal in it">${esc(projPath(p))}</a><span class="muted wide-only">›</span>` : ''}
     <b>${esc(s.label)}</b>${chip(s)}<span class="muted small wide-only">${esc(s.agent || s.fg || 'shell')} · ${esc(showPath(s.cwd, hostOf(s)))}</span>
@@ -1971,8 +2010,7 @@ const ACTIONS = {
   'kill': async d => {
     const s = sess(d.sid);
     if (s && await confirmBox(`Close ${s.label}?`, 'This ends the shell and everything running in it, the agent included.', 'Close session', true)) {
-      await act(api('DELETE', `/api/sessions/${d.sid}`), 'Session closed');
-      setFull(d.sid, false);
+      await act(api('DELETE', `/api/sessions/${d.sid}`), 'Session closed');  // its full screen goes with it
       if (route.id === d.sid) go(route.name === 't' || route.name === 'sessions' ? (proj(s.project) ? `#/project/${s.project}` : '#/projects') : `#/${route.name}`);
       else if (route.name === 'project' && route.sub === d.sid) go(`#/project/${route.id}`);
     }
@@ -2050,7 +2088,7 @@ const ACTIONS = {
     }
     toast(d.done || 'Copied');  // data-done: what to say instead
   },
-  'set-color': d => act(api('PATCH', `/api/projects/${d.pid}`, { color: d.color }), d.color ? 'Colour set' : 'Colour removed'),
+  'set-color': d => act(api('PATCH', d.sid ? `/api/sessions/${d.sid}` : `/api/projects/${d.pid}`, { color: d.color }), d.color ? 'Colour set' : 'Colour removed'),
   'rename-project': d => startRename('project', d.pid),
   'rename-session': d => startRename('session', d.sid),
   'move-session': d => {
@@ -2131,7 +2169,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.change === 'color') {
-    act(api('PATCH', `/api/projects/${el.dataset.pid}`, { color: el.value }), 'Colour set');
+    act(api('PATCH', el.dataset.sid ? `/api/sessions/${el.dataset.sid}` : `/api/projects/${el.dataset.pid}`, { color: el.value }), 'Colour set');
     closeMenu();
   }
   if (el.dataset.change === 'move') act(api('PATCH', `/api/sessions/${el.dataset.sid}`, { project: el.value }), 'Moved');
@@ -2337,7 +2375,8 @@ function sessionMenu(sid, x, y, inTree = false) {
   const moves = (at > 0 ? item('move-session', 'Move up', { sid: s.id, to: 'up' }) : '')
     + (at < sibs.length ? item('move-session', 'Move down', { sid: s.id, to: 'down' }) : '');
   openMenu(x, y, `<div class="mhead">${esc(s.label)}</div>
-    ${inTree ? item('rename-session', 'Rename', { sid: s.id }, 'F2') : item('rename', 'Rename…', { sid: s.id })}
+    <div class="mlabel">Colour</div>${swatches(s.color, { sid: s.id })}
+    <hr>${inTree ? item('rename-session', 'Rename', { sid: s.id }, 'F2') : item('rename', 'Rename…', { sid: s.id })}
     ${s.pin ? item('unpin', `Back from ${s.pin.bucket}`, { sid: s.id })
       : item('pin-waiting', 'Waiting on…', { sid: s.id }) + item('pin', 'Park', { sid: s.id, bucket: 'parked' })}
     ${moves ? `<hr>${moves}` : ''}
@@ -2619,6 +2658,7 @@ function connectEvents() {
     S = msg;
     skew = msg.now - Date.now() / 1000;
     loaded = true;
+    adoptFull();
     loadPlugins();
     render();
   };

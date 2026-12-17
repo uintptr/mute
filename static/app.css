@@ -454,6 +454,11 @@ dialog pre.code { max-height: 60vh; }
 .pico .sdot { position: absolute; right: -3px; bottom: -2px; width: 7px; height: 7px; box-shadow: 0 0 0 2px var(--panel); }
 .trow.proj.colored { background-color: color-mix(in srgb, var(--pc) 9%, transparent); }
 .trow.proj.colored:hover { background-color: color-mix(in srgb, var(--pc) 15%, var(--panel2)); }
+/* A session's own colour: its rows and its terminal's bar, tinted as a project's row is. */
+.trow.sess.colored, .srow.colored { background-color: color-mix(in srgb, var(--pc) 9%, transparent); }
+.trow.sess.colored:hover, .srow.colored:hover { background-color: color-mix(in srgb, var(--pc) 15%, var(--panel2)); }
+.trow.sess.colored.sel, .srow.colored.sel { background-color: color-mix(in srgb, var(--pc) 18%, #262D37); }
+.thead.colored { background-color: color-mix(in srgb, var(--pc) 12%, var(--panel)); box-shadow: inset 3px 0 0 var(--pc); }
 .pcard.colored { border-left: 3px solid var(--pc); }
 .phead h1 .pico { align-self: center; }
 .phead h1 .pico .ico { width: 22px; height: 22px; }

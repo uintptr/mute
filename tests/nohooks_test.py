@@ -110,6 +110,9 @@ try:
     check("the scan sees Claude without hooks and reads its conversation id", bool(meta) and meta.get("fg_agent") == "claude"
           and not meta.get("hooks"), meta)
 
+    call("PATCH", f"/api/sessions/{sid}", {"color": "#4ade80", "full": True})
+    until("its colour and full screen are saved", lambda: saved(sid).get("color") == "#4ade80" and saved(sid).get("full") is True)
+
     # The computer restarts: mute stops first, then the session dies with it.
     stop(proc)
     pid = subprocess.run(["pgrep", "-f", f"dtach -n {state}/sessions/{sid}.sock"], capture_output=True, text=True).stdout.split()
@@ -121,6 +124,9 @@ try:
     line = until("Claude resumed after the restart", lambda: next((x for x in screen(sid).splitlines() if f"--resume {CID}" in x), None))
     check("after a restart it is resumed in its conversation", bool(line), screen(sid))
     check("still without mute's hooks", bool(line) and "--settings" not in line, line)
+    back = next((x for x in call("GET", "/api/state")["sessions"] if x["id"] == sid), {})
+    check("it comes back with its colour", back.get("color") == "#4ade80", back.get("color"))
+    check("and in full screen", back.get("full") is True, back.get("full"))
     log = (tmp / "mute.log").read_text()
     check("the log says so", f"Claude resumed in conversation {CID}" in log,
           " | ".join(x for x in log.splitlines() if "brought back" in x or "bringing back" in x))

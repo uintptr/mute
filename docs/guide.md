@@ -66,7 +66,7 @@ loginctl enable-linger $USER       # start at boot, and keep running while logge
 
 On a wide screen, mute is laid out like an IDE:
 - an activity bar on the left. A plugin's button opens its page: Slack (with `[plugins.slack]`) with its conversations in the side panel, the VMs (with `[plugins.vms]`) over the whole width, the side panel stepping aside until Alt ⇧ F asks for it. The Explorer's button goes back from there to what you had open before (a project, its shell or Claude), and elsewhere shows or hides the Explorer;
-- the main area shows the selected item, a project or a terminal. A session of a project opens inside the project's page, from the Explorer or the page itself: the terminal takes the page's main column, down to the bottom of the screen, under the project's strip: its PR and checks, Wake, Check now, the branch's latest build, and a line to tell the agent what to do next. The project's sessions, log and plan step aside until Hide brings them back; Full screen gives the terminal the whole main area, and Exit full screen, in the terminal's top bar, puts it back in the project's page. A session put in full screen stays so: the Explorer and every other link open it full screen, after a reload too, until its Exit full screen (remembered per browser). On a phone, a terminal always has the screen to itself;
+- the main area shows the selected item, a project or a terminal. A session of a project opens inside the project's page, from the Explorer or the page itself: the terminal takes the page's main column, down to the bottom of the screen, under the project's strip: its PR and checks, Wake, Check now, the branch's latest build, and a line to tell the agent what to do next. The project's sessions, log and plan step aside until Hide brings them back; Full screen gives the terminal the whole main area, and Exit full screen, in the terminal's top bar, puts it back in the project's page. A session put in full screen stays so: the Explorer and every other link open it full screen, after a reload too, until its Exit full screen. mute keeps that with the session, as it keeps its name, so it holds in every browser, after clearing the browser's data, and after a restart. On a phone, a terminal always has the screen to itself;
 - a status bar at the bottom counts what needs you, what is working and what is waiting. "Need you" and "to review" open the Inbox, a page with its list beside the item it shows (also `g i`, or Alt+Shift+I in a terminal); working and waiting open the Explorer, where every session is, with its state as the dot by its name.
 
 ![A Claude session open inside its project's page: the project's pull request, checks and latest build at the top, the terminal under them, and the permission it asks for in a bar under the terminal](session.png)
@@ -106,7 +106,7 @@ Double-click a name in the Explorer, or press F2 on it, to rename it. Right-clic
 - Rename, New sub-project, New shell here, New session here…, Settings, and Delete project;
 - for a project with sub-projects, Fold everything inside and Unfold everything inside (whichever is left to do).
 
-Right-click a session, in the Explorer or in a project page's Sessions, for Rename, Waiting on… and Park (or Back, once it is parked or waiting), and Close….
+Right-click a session (long-press on a phone), in the Explorer or in a project page's Sessions, for its colour (the same choices as a project's), Rename, Waiting on… and Park (or Back, once it is parked or waiting), Move up and Move down, and Close…. A session's colour tints its row wherever it is listed and its terminal's bar; its dot keeps showing its state.
 
 ### Keys
 
@@ -197,6 +197,10 @@ mute then, over SSH:
 
 A computer's heading in the Explorer is "Projects @ name", with its projects and its sessions, and a dot: green once connected, pulsing while it connects or copies, in the needs-you colour when it can't be reached (the line under it says why). mute tries again by itself, from 5 seconds up to 5 minutes apart; right-click the heading (or its ⋯) for Try again now. The first connection to a new computer takes a minute or two (uv's Python and Claude are downloaded there); later ones take a few seconds, and only what changed is copied again.
 
+**Keeping up with this computer.** Each connection sends your Claude settings, Claude's preferences and the token again, and copies mute again when its code changed here (mute there restarts; its sessions keep running). Claude and uv follow too, without restarting anything there:
+- Claude: when Claude updates here, mute notices within 15 seconds and tells the other computer, which downloads that version beside the one it has and points `claude` to it (`~/.mute-remote/claude-bin/bin/claude`, first in its shells' `PATH`). A Claude already running there keeps the version it started with; the next `claude` started there, in any shell, old ones included, is the new one. The version before stays for the Claudes still running it, and older ones are removed, as Claude's own updater does. Claude's own updater is off there: it follows this computer instead. A `claude_version` in the config pins one version instead.
+- uv: when its version here differs from the one there, it is replaced at the next connection. mute there runs on it from its next start.
+
 **Logging in with a password.** When a computer refuses your key and takes a password, or ssh has no host key for it yet, its heading says so, with a **Log in…** button (also in its menu), and mute stops trying by itself: a computer may ban an address whose logins keep failing. Log in… asks for the password. The first time, it also shows the computer's host key fingerprint, to check on that computer (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and tick before anything is sent: ssh then accepts that key and no other. mute logs in once and forgets the password, which is never written to a file, an argument or an environment variable. What stays is that one SSH connection, and all of mute's SSH traffic to that computer goes through it. It runs on its own, so it outlives a restart of mute. It ends when the network drops or either computer sleeps (or with Log out, in the heading's menu), and the Explorer then asks again; the computer's sessions keep running there meanwhile.
 
 A click on a computer's heading (or its arrow) folds its group, this computer's included; Alt+click folds or unfolds its projects too. A folded group's heading counts the sessions in it that are waiting on you. Folds are kept in this browser.
@@ -223,7 +227,7 @@ mute hands it to mute there over SSH's stdin (never in a command line), which gi
 ```toml
 [remote]
 dir = ".mute-remote"           # the folder, in the home folder there
-claude_version = ""            # "" = the one that runs here; "none" = no Claude there
+claude_version = ""            # "" = the one that runs here, followed as it updates; "none" = no Claude there
 claude_args = "--permission-mode bypassPermissions"   # added to `claude` there
 claude_token_file = "~/.config/mute/claude-token"     # from `claude setup-token` (the default)
 drop_hooks = ["question_light"]  # settings.json hooks that only make sense here

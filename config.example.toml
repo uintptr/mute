@@ -34,7 +34,8 @@ hooks = true
 # [remote]
 # dir = ".mute-remote"           # mute's private folder in the home folder there; two mutes must not share one
 # ssh = "ssh"                    # the ssh program
-# claude_version = ""            # "" = the Claude Code version that runs here; "none" = no Claude there
+# claude_version = ""            # "" = the Claude Code version that runs here, followed as it updates; "none" = no Claude there
+# claude_downloads = "https://downloads.claude.ai/claude-code-releases"  # where Claude is downloaded from there
 # claude_args = ""               # added to `claude` there, e.g. "--permission-mode bypassPermissions"
 # claude_token_file = "~/.config/mute/claude-token"  # a token from `claude setup-token`, so Claude there needs no /login
 # drop_hooks = []                # settings.json hooks whose command contains one of these stay here

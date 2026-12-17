@@ -31,6 +31,11 @@ def call(method, path, body=None):
         return json.loads(r.read() or b"null")
 
 
+def full(s):
+    """Whether the server keeps the session in full screen."""
+    return next((x.get("full") for x in call("GET", "/api/state")["sessions"] if x["id"] == s), None)
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 pid = call("POST", "/api/projects", {"name": "Embed", "repo": ROOT})["id"]
 sid = call("POST", "/api/sessions", {"project": pid, "name": "embedded-shell"})["id"]
@@ -147,11 +152,19 @@ with sync_playwright() as pw:
     page.reload()
     page.wait_for_selector("#view .tview .xterm", timeout=8000)
     check("a reload keeps it", page.evaluate("location.hash") == f"#/t/{sid}" and leaf(sid).get_attribute("href") == f"#/t/{sid}")
+    check("the server keeps it, not the browser", full(sid) is True and page.evaluate("localStorage.getItem('mute.full')") is None, full(sid))
+    other_browser = b.new_context(viewport={"width": 1600, "height": 1000})
+    ob = other_browser.new_page()
+    ob.goto(f"{BASE}/#/project/{pid}/{sid}")
+    ob.wait_for_function(f"location.hash === '#/t/{sid}'", timeout=8000)
+    check("another browser opens it full screen too", ob.evaluate("location.hash") == f"#/t/{sid}")
+    other_browser.close()
     page.screenshot(path=f"{OUT}/full-screen-kept-{BROWSER}.png")
     page.locator("#view .tview .thead a", has_text="Exit full screen").click()
     page.wait_for_selector("#view .tcard .xterm", timeout=5000)
     page.wait_for_timeout(500)
     check("Exit full screen stays out of it", page.evaluate("location.hash") == f"#/project/{pid}/{sid}")
+    check("and the server knows", full(sid) is False, full(sid))
     leaf(other).click()
     page.wait_for_selector(f"#view .tcard .thead:has-text('other-shell')", timeout=5000)
     leaf(sid).click()
@@ -176,8 +189,23 @@ with sync_playwright() as pw:
     page.locator('#dlg button[value="yes"]').click()
     page.wait_for_function(f"location.hash === '#/project/{pid}'", timeout=5000)
     check("closing it in full screen goes back to the project", page.locator("#view .tcard").count() == 0)
-    check("and forgets it was full screen", new not in json.loads(page.evaluate("localStorage.getItem('mute.full') || '[]'")))
+    check("and it is gone from the server, full screen and all", full(new) is None)
     made.remove(new)
+
+    # What a browser kept before the server did (mute.full) goes to the server, then out of the browser.
+    old = call("POST", "/api/sessions", {"project": pid, "name": "kept-by-the-browser"})["id"]
+    made.append(old)
+    page.evaluate(f"localStorage.setItem('mute.full', JSON.stringify(['{old}', 'long-gone', 'x1@nowhere']))")
+    page.goto(f"{BASE}/#/project/{pid}")
+    page.reload()
+    page.wait_for_function("localStorage.getItem('mute.full') !== null && !localStorage.getItem('mute.full').includes('%s')" % old, timeout=8000)
+    check("the browser's list goes to the server", full(old) is True, full(old))
+    left = json.loads(page.evaluate("localStorage.getItem('mute.full') || '[]'"))
+    check("a session gone is forgotten; one on a computer not connected is kept for later", left == ["x1@nowhere"], left)
+    page.goto(f"{BASE}/#/project/{pid}/{old}")
+    page.wait_for_function(f"location.hash === '#/t/{old}'", timeout=8000)
+    check("and it opens full screen", True)
+    page.evaluate("localStorage.removeItem('mute.full')")
     check("no page errors", not errors, errors)
 
     # A phone keeps the full-screen terminal.
