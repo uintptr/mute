@@ -108,7 +108,8 @@ The Explorer is a tree of projects, with their sub-projects and sessions inside 
 - drag a project onto another to make it a sub-project;
 - drag it to the top or bottom edge of a project to put it before or after that one;
 - drag it onto the Projects heading to make it a top-level project again;
-- drag a session onto a project to move it there.
+- drag a session onto a project to move it there (it goes last);
+- drag a session onto the top or bottom half of another to put it before or after that one, in that one's project. The same works in a project page's Sessions card and in "Not in a project". A session's right-click menu also has Move up and Move down.
 
 A project that holds others shows how many sessions are waiting on you, its sub-projects' included. On a phone, use the "Inside" field in a project's settings instead of dragging.
 
@@ -141,7 +142,7 @@ A project's row is its folder and name only; what it waits on is in the row's to
 In New session, with Claude picked, the Conversation list holds your Claude conversations from the last 30 days, newest first (the 80 most recent). Each shows its title, folder and age. When the dialog's folder is set, as from a project, that folder's conversations come first.
 
 Pick one to resume it in mute:
-- the session runs `claude --resume <id>`, with mute's hooks, in the folder the conversation started in, which is where Claude looks for it;
+- the session runs `claude --resume <id>`, with mute's hooks (unless they are off), in the folder the conversation started in, which is where Claude looks for it;
 - the Folder field shows that folder and can't be changed;
 - the project whose folder it is gets picked when none was;
 - the last prompt, branch and PR show under the list;
@@ -159,7 +160,7 @@ One mute can also run shells and agents on other computers (a VM, a Linux box, a
 
 mute then, over SSH:
 1. copies itself into a private folder there, `~/.mute-remote` (mode 700): `server.py`, `bin/`, the page, and uv. uv is the one that runs here when the system matches, or else downloaded from uv's GitHub releases and checked against their sha256;
-2. copies your Claude settings into `~/.mute-remote/claude`: `CLAUDE.md` and the other `*.md`, `settings.json`, `hooks/`, `commands/`, `agents/`, `skills/`, `output-styles/`, `statusline.*`. Claude there runs with `CLAUDE_CONFIG_DIR` pointing to it, so it is your setup, not that computer's `~/.claude`. Paths to `~/.claude/` in `settings.json` are rewritten to that folder;
+2. copies your Claude settings into `~/.mute-remote/claude`: `CLAUDE.md` and the other `*.md`, `settings.json`, `hooks/`, `commands/`, `agents/`, `skills/`, `output-styles/`, `statusline.*`. Claude there runs with `CLAUDE_CONFIG_DIR` pointing to it, so it is your setup, not that computer's `~/.claude`. Paths to `~/.claude/` in `settings.json` are rewritten to that folder. The `CLAUDE.md` sent there ends with `@~/.claude/CLAUDE.md`, so Claude there also follows that computer's own `CLAUDE.md`, after yours, when it has one (Claude would otherwise skip it, and says so once);
 3. starts mute there with `uv run`. uv downloads a Python of its own the first time (into the same folder: the computer's own Python is never used), and mute downloads the same Claude Code version as here, checked against Anthropic's manifest;
 4. opens an SSH tunnel to it. mute there listens only on a unix socket in its folder, not on the network.
 
@@ -206,11 +207,12 @@ Computers added from the page are kept in `state/hosts.json`. Two mutes (a test 
 ## How it knows what an agent is doing
 
 - **Claude Code** reports through hooks: every event is posted to mute by `bin/mute-hook`. The hooks are loaded only in mute sessions, with `claude --settings state/claude-hooks.json`. Mute adds that flag when it starts Claude itself. When you type `claude` in a mute shell yourself (your alias included), a `claude` function exported into that shell adds it. Nothing is installed globally, and `claude` outside mute is unchanged.
+- **Claude Code without hooks**: with `[claude] hooks = false` in the config, Claude in mute's sessions gets none of this, and mute reads it from the terminal, as below. The page can then no longer answer Claude's questions, permissions or plans, nor show its last words or to-do list, and a turn that ends on a scheduled wakeup no longer counts as waiting. mute still learns which conversation runs in a session, from Claude's own `~/.claude/sessions/<pid>.json`, so a restart still resumes it. Restart mute after changing it; a Claude already running keeps what it started with.
 - **opencode and Codex** are read from the terminal. While the agent is the foreground program, these rules apply:
   - output after you typed something means it is working;
   - a quiet terminal means it is your turn;
   - a bell or a terminal notification means it needs you.
-- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a scheduled wakeup or background tasks counts as waiting too. You can also drag a session onto Waiting or Parked. It comes back by itself the next time the agent needs you or you send it something.
+- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a scheduled wakeup or background tasks counts as waiting too. You can also choose Waiting on… or Park in a session's right-click menu. It comes back by itself the next time the agent needs you or you send it something.
 
 ## Answering from the page
 

@@ -22,6 +22,14 @@ push_topic = ""
 # How mute is reached from the phone, so a pushed notification can link back to it.
 public_url = ""
 
+[claude]
+# Claude in mute's sessions loads mute's hooks (claude --settings <state>/claude-hooks.json): they
+# tell mute what Claude is doing, so the page can answer its questions and permissions, show its
+# last words and to-do list, and see a turn that ends waiting. false: Claude runs without them and
+# is read from the terminal, as opencode is (a restart still resumes it in its conversation).
+# Other computers follow this setting. It applies to Claude started after mute restarts.
+hooks = true
+
 # Other computers, reached over SSH (Add a computer, in the Explorer). Every key is optional.
 # [remote]
 # dir = ".mute-remote"           # mute's private folder in the home folder there; two mutes must not share one

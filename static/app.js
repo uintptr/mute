@@ -634,10 +634,13 @@ function reviewView(s) {
 
 // A project whose parent is gone counts as top level.
 const parentOf = p => (p?.parent && proj(p.parent) ? p.parent : '');
-const orderOf = p => p.order ?? p.created;
+const orderOf = p => p.order ?? p.created;  // a project's among its siblings, a session's among its project's
+const byOrder = (a, b) => orderOf(a) - orderOf(b);
+// A project's sessions, in the order they were dragged into.
+const sessionsOf = p => p.sessions.map(sess).filter(Boolean).sort(byOrder);
 // The sub-projects of `pid`; with pid '' the top-level ones, of one computer when `host` is given.
 const kids = (pid, host = null) => S.projects.filter(p => parentOf(p) === pid && (pid || host === null || hostOf(p) === host))
-  .sort((a, b) => orderOf(a) - orderOf(b));
+  .sort(byOrder);
 const ancestors = p => { const up = []; for (let x = proj(parentOf(p)); x && up.length < 50; x = proj(parentOf(x))) up.unshift(x); return up; };
 const projPath = p => [...ancestors(p), p].map(x => x.name).join(' › ');
 // A project and everything inside it: its sub-projects, theirs, and so on.
@@ -717,7 +720,7 @@ function swatches(current, { form = false, pid = '' } = {}) {
 
 function projectRow(p, depth) {
   const children = kids(p.id);
-  const ss = p.sessions.map(sess).filter(Boolean);
+  const ss = sessionsOf(p);
   const has = children.length + ss.length > 0;
   const open = has && !folded.has(p.id);
   const [holder] = HOLDERS[p.holder] || HOLDERS.idle;
@@ -911,7 +914,7 @@ const COMPUTER_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="non
 function hostGroup(name) {
   const h = name ? remoteHost(name) : null;
   const state = h ? h.state : 'online';
-  const loose = S.sessions.filter(s => !proj(s.project) && hostOf(s) === name);
+  const loose = S.sessions.filter(s => !proj(s.project) && hostOf(s) === name).sort(byOrder);
   const tops = kids('', name);
   const count = S.projects.filter(p => hostOf(p) === name).length;
   const claude = h?.claude || {};
@@ -934,7 +937,7 @@ function hostGroup(name) {
 }
 
 function explorerView() {
-  const loose = S.sessions.filter(s => !proj(s.project));
+  const loose = S.sessions.filter(s => !proj(s.project)).sort(byOrder);
   const anyOpen = S.projects.some(p => !folded.has(p.id) && (kids(p.id).length || p.sessions.length));
   const ib = (act, title, icon, data = {}) => `<button type="button" class="ib" data-act="${act}" ${attrs(data)} title="${esc(title)}" aria-label="${esc(title)}">${icon}</button>`;
   const hosts = S.hosts || [];
@@ -966,7 +969,7 @@ function projectCard(p) {
   const [holder, cls] = HOLDERS[p.holder] || HOLDERS.idle;
   const stageName = STAGES.find(([k]) => k === p.stage)?.[1] || p.stage;
   const at = STAGES.findIndex(([k]) => k === p.stage) + 1;
-  const ss = p.sessions.map(sess).filter(Boolean);
+  const ss = sessionsOf(p);
   const since = p.new_events ? `${p.new_events} update${p.new_events > 1 ? 's' : ''} · ${p.last_event?.text || ''}` : 'nothing new';
   const up = ancestors(p);
   const nsub = descendants(p.id).length;
@@ -985,7 +988,7 @@ function projectCard(p) {
 function projectsView() {
   const ps = [...S.projects].sort((a, b) => HOLDER_ORDER.indexOf(a.holder) - HOLDER_ORDER.indexOf(b.holder) || b.created - a.created);
   const n = h => ps.filter(p => p.holder === h).length;
-  const loose = S.sessions.filter(s => !s.project);
+  const loose = S.sessions.filter(s => !s.project).sort(byOrder);
   return `<div class="page">
     <div class="pagehead"><h1>Projects</h1>
       ${n('you') ? `<span class="c-needs"><b>${n('you')}</b> blocked on you</span>` : ''}
@@ -997,7 +1000,7 @@ function projectsView() {
       <button type="button" class="card newcard" data-act="new-project"><b>Start a project</b>
         <span>Name it, point it at a folder, and optionally start Claude there. Its sessions, PR and CI show up here.</span></button></div>
     ${loose.length ? `<h2 class="sec">Not in a project <span>${loose.length}</span></h2>
-      <div class="card"><div class="rows">${loose.map(s => sessionRow(s, '#/t/')).join('')}</div></div>` : ''}
+      <div class="card"><div class="rows" data-reorder>${loose.map(s => sessionRow(s, '#/t/')).join('')}</div></div>` : ''}
   </div>`;
 }
 
@@ -1017,7 +1020,7 @@ function sessionRow(s, base = '#/t/', sel = '') {
 function projectView(pid, sid = '') {
   const p = proj(pid);
   if (!p) return `<div class="page"><p class="empty">No such project. <a href="#/projects">All projects</a></p></div>`;
-  const ss = p.sessions.map(sess).filter(Boolean);
+  const ss = sessionsOf(p);
   // The session open inside the page (wide screens): its terminal heads the main column.
   const open = wide.matches && sid ? ss.find(s => s.id === sid) : null;
   const needs = ss.filter(s => s.bucket === 'needs');
@@ -1100,7 +1103,7 @@ function projectView(pid, sid = '') {
       ${open ? `<div class="card tcard" data-key="tc-${open.id}">${termPane(open, true)}</div>` : `
       ${needs.filter(s => s.id !== open?.id).map(s => `<div class="decision" data-key="d-${s.id}"><div class="label">Waiting on you · ${age(s.since)} · ${esc(s.label)}</div>${decisionView(s, true)}</div>`).join('')}
       <div class="card"><div class="cardhead"><b>Sessions</b><span class="muted small">${ss.length}</span><span class="spacer"></span>${btn('new-shell', 'New shell', { project: p.id }, 'small')}${btn('new-session', 'New session…', { project: p.id }, 'small ghost')}</div>
-        ${ss.length ? `<div class="rows">${ss.map(s => sessionRow(s, openHref)).join('')}</div>` : '<p class="note">No sessions yet.</p>'}</div>
+        ${ss.length ? `<div class="rows" data-reorder>${ss.map(s => sessionRow(s, openHref)).join('')}</div>` : '<p class="note">No sessions yet.</p>'}</div>
       ${subs}
       ${todos.length ? `<div class="card"><div class="cardhead"><b>Plan</b><span class="muted small">kept by the agent · ${todos.filter(t => t.status === 'completed').length} of ${todos.length} done</span></div>
         <div class="log">${todos.map(t => `<div class="todo"><span class="st ${t.status === 'completed' ? 'c-done' : t.status === 'in_progress' ? 'c-needs' : 'muted'}">${t.status === 'completed' ? 'Done' : t.status === 'in_progress' ? 'Now' : 'Next'}</span><span>${esc(t.content || t.subject || '')}</span></div>`).join('')}</div></div>` : ''}
@@ -2050,6 +2053,13 @@ const ACTIONS = {
   'set-color': d => act(api('PATCH', `/api/projects/${d.pid}`, { color: d.color }), d.color ? 'Colour set' : 'Colour removed'),
   'rename-project': d => startRename('project', d.pid),
   'rename-session': d => startRename('session', d.sid),
+  'move-session': d => {
+    const s = sess(d.sid);
+    if (!s) return;
+    const sibs = sessionList(s).filter(x => x.id !== s.id), at = sibs.filter(x => byOrder(x, s) < 0).length;
+    const past = sibs[d.to === 'up' ? at - 1 : at];
+    if (past) act(api('PATCH', `/api/sessions/${s.id}`, { order: orderBeside(sibs, past, d.to === 'up' ? 'before' : 'after') }));
+  },
   // Alt+click on the chevron folds or unfolds the project and everything inside it, as VS Code's
   // Explorer does (asked for on 2026-12-16); the project's menu does it too (`to`).
   'fold': (d, e) => {
@@ -2322,10 +2332,15 @@ function sessionMenu(sid, x, y, inTree = false) {
   const s = sess(sid);
   if (!s) return;
   const item = menuItem;
+  // Up or down past its neighbour, among its project's sessions: dragging without a mouse.
+  const sibs = sessionList(s).filter(x => x.id !== s.id), at = sibs.filter(x => byOrder(x, s) < 0).length;
+  const moves = (at > 0 ? item('move-session', 'Move up', { sid: s.id, to: 'up' }) : '')
+    + (at < sibs.length ? item('move-session', 'Move down', { sid: s.id, to: 'down' }) : '');
   openMenu(x, y, `<div class="mhead">${esc(s.label)}</div>
     ${inTree ? item('rename-session', 'Rename', { sid: s.id }, 'F2') : item('rename', 'Rename…', { sid: s.id })}
     ${s.pin ? item('unpin', `Back from ${s.pin.bucket}`, { sid: s.id })
       : item('pin-waiting', 'Waiting on…', { sid: s.id }) + item('pin', 'Park', { sid: s.id, bucket: 'parked' })}
+    ${moves ? `<hr>${moves}` : ''}
     <hr>${item('kill', 'Close…', { sid: s.id }, '', 'danger')}`);
 }
 
@@ -2352,12 +2367,13 @@ addEventListener('blur', () => { if (!document.activeElement?.matches?.('.menu i
 document.addEventListener('scroll', e => { if (menu && !menu.contains(e.target)) closeMenu(); }, true);
 
 // ---------------------------------------------------------------- drag and drop
-// A session onto a state (Waiting, Parked) in the sessions panel. In the explorer, a
-// project onto another to nest it, or above or below one to move it there; a session
-// onto a project to move it. Updates wait until the drop, so nothing moves under the pointer.
+// In the explorer, a project onto another to nest it, or above or below one to move it
+// there; a session onto a project to move it, or above or below another session (in the
+// explorer, or a list of a project's sessions) to put it there, in that session's project.
+// Updates wait until the drop, so nothing moves under the pointer.
 
 let drag = null;     // { kind: 'project' | 'session', id }
-let dropAt = null;   // { el, how: 'into' | 'before' | 'after' | 'top' | 'loose', pid }
+let dropAt = null;   // { el, how: 'into' | 'before' | 'after' | 'top' | 'loose', pid, sid }
 let renderHeld = false;
 
 function clearDrop() {
@@ -2393,6 +2409,14 @@ function dropTarget(e) {
     if (how === 'loose' && drag.kind === 'session' && proj(sess(drag.id)?.project)) return { el: sec, how };
     return null;
   }
+  // A session: the dragged one goes above it (top half) or below it, in its project.
+  const leaf = e.target.closest?.('.trow.sess, [data-reorder] > .srow[data-sid]');
+  if (leaf) {
+    const s = sess(leaf.dataset.sid);
+    if (drag.kind !== 'session' || !s || s.id === drag.id || hostOf(s) !== hostOf(drag.id)) return null;
+    const r = leaf.getBoundingClientRect();
+    return { el: leaf, how: e.clientY - r.top < r.height / 2 ? 'before' : 'after', pid: projOf(s), sid: s.id };
+  }
   const row = e.target.closest?.('.trow.proj');
   if (row) {
     const pid = row.dataset.pid;
@@ -2426,7 +2450,28 @@ document.addEventListener('drop', e => {
 });
 document.addEventListener('dragend', endDrag);
 
+// The project a session shows under: '' for one in none (or in one that is gone).
+const projOf = s => proj(s.project) ? s.project : '';
+// The list `s` is in (its project's sessions, or those in none on its computer), in order, `s` included.
+const sessionList = s => S.sessions.filter(x => projOf(x) === projOf(s) && hostOf(x) === hostOf(s)).sort(byOrder);
+
+// The order that puts an item right before or after `target`, among `sibs` (in order, without the item).
+function orderBeside(sibs, target, how) {
+  const i = sibs.findIndex(x => x.id === target.id);
+  const next = sibs[how === 'before' ? i - 1 : i + 1];
+  return next ? (orderOf(target) + orderOf(next)) / 2 : orderOf(target) + (how === 'before' ? -1 : 1);
+}
+
 function dropItem(d, t) {
+  if (d.kind === 'session' && t.sid) {
+    const s = sess(d.id), target = sess(t.sid);
+    if (!s || !target) return;
+    const order = orderBeside(sessionList(target).filter(x => x.id !== s.id), target, t.how);
+    const moved = projOf(s) !== t.pid;
+    act(api('PATCH', `/api/sessions/${d.id}`, moved ? { project: t.pid, order } : { order }),
+      !moved ? `Moved ${s.label}` : t.pid ? `Moved to ${proj(t.pid)?.name}` : 'Taken out of its project');
+    return;
+  }
   if (d.kind === 'session') {
     const to = t.how === 'loose' ? '' : t.pid;
     act(api('PATCH', `/api/sessions/${d.id}`, { project: to }), to ? `Moved to ${proj(to)?.name}` : 'Taken out of its project');
@@ -2438,9 +2483,7 @@ function dropItem(d, t) {
   const sibs = kids(parent, hostOf(d.id)).filter(p => p.id !== d.id);
   let order;
   if (t.how === 'before' || t.how === 'after') {
-    const i = sibs.findIndex(p => p.id === t.pid);
-    const next = sibs[t.how === 'before' ? i - 1 : i + 1];
-    order = next ? (orderOf(target) + orderOf(next)) / 2 : orderOf(target) + (t.how === 'before' ? -1 : 1);
+    order = orderBeside(sibs, target, t.how);
   } else {
     order = sibs.length ? orderOf(sibs[sibs.length - 1]) + 1 : nowS();
   }

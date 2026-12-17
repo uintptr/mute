@@ -104,6 +104,14 @@ if os.path.exists(os.path.expanduser("~/.claude/settings.json")):
               "$HOME/.claude/" not in text and "~/.claude/" not in text and (far_dir + "/claude/" in text or ".claude" not in text))
     except (OSError, ValueError) as e:
         check("our settings.json there is valid JSON", False, e)
+try:
+    with open(os.path.join(far_dir, "claude", "CLAUDE.md"), encoding="utf-8") as f:
+        far_md = f.read()
+except OSError as e:
+    far_md = str(e)
+ours = open(os.path.expanduser("~/.claude/CLAUDE.md"), encoding="utf-8").read() if os.path.exists(os.path.expanduser("~/.claude/CLAUDE.md")) else ""
+check("our CLAUDE.md there, then an import of that computer's own",
+      far_md.startswith(ours.rstrip("\n")) and far_md.rstrip("\n").endswith("\n@~/.claude/CLAUDE.md"), far_md[-200:])
 
 # -- a session there
 s = call("POST", "/api/sessions", {"host": "fakebox", "name": "far shell"})
@@ -175,6 +183,13 @@ check("a session here can't move into a project there",
 check("nor a project here inside one there", call("PATCH", f"/api/projects/{mine['id']}", {"parent": pid}).get("error") == 400)
 r = call("PATCH", f"/api/sessions/{sid}", {"project": pid})
 check("moving within that computer works", r.get("project") == pid, r)
+s3 = call("POST", "/api/sessions", {"project": pid, "name": "far second"})
+first = next(x for x in state()["sessions"] if x["id"] == sid)["order"]
+r = call("PATCH", f"/api/sessions/{s3['id']}", {"order": first - 1})
+check("a session there takes an order", r.get("order") == first - 1, r)
+x = wait_for("its project lists it first", lambda: next((q for q in state()["projects"] if q["id"] == pid and q["sessions"] == [s3["id"], sid]), None))
+check("its project there lists its sessions in that order", bool(x), next((q["sessions"] for q in state()["projects"] if q["id"] == pid), None))
+call("DELETE", f"/api/sessions/{s3['id']}")
 log = call("GET", f"/api/projects/{pid}/log")
 check("its project log, with sessions as @", isinstance(log, list) and any(e.get("session") == sid for e in log), log[:2])
 folders = call("GET", "/api/folders?host=fakebox")

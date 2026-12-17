@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""A stand-in for Claude in tests/nohooks_test.py: writes $FAKE_CLAUDE_HOME/sessions/<pid>.json,
+as Claude does in its config folder (mute keeps CLAUDE_* out of sessions, hence another name),
+with its conversation (--resume's, or $FAKE_CLAUDE_ID), then waits. No hooks, no network.
+It is called claude, alone in its folder, so that mute's scan takes it for Claude."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+cid = args[args.index("--resume") + 1] if "--resume" in args else os.environ.get("FAKE_CLAUDE_ID", "")
+home = os.environ.get("FAKE_CLAUDE_HOME")
+if not home:
+    sys.exit("fake claude: no FAKE_CLAUDE_HOME")
+folder = os.path.join(home, "sessions")
+os.makedirs(folder, exist_ok=True)
+with open(os.path.join(folder, f"{os.getpid()}.json"), "w") as f:
+    json.dump({"pid": os.getpid(), "sessionId": cid, "cwd": os.getcwd()}, f)
+print(f"fake claude in conversation {cid}", flush=True)
+time.sleep(600)

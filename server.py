@@ -26,6 +26,7 @@ import ipaddress
 import json
 import logging
 import logging.handlers
+import math
 import os
 import platform
 import pwd
@@ -99,6 +100,7 @@ def load_config() -> dict[str, Any]:
         "ntfy": {"subscribe": [], "push_after_minutes": 5, "push_cmd": "ntfy_send",
                  "push_topic": "", "public_url": ""},
         "projects": {"default_folder": ""},
+        "claude": {"hooks": True},
         "plugins": {},
     }
     try:
@@ -538,6 +540,7 @@ class Session:
         self.project: str = meta.get("project", "")
         self.cwd: str = meta.get("cwd", "")
         self.created: float = meta.get("created", now())
+        self.order: float = meta.get("order", self.created)  # among its project's sessions (dragged in the page)
         self.agent: str = meta.get("agent", "")        # the agent reporting through hooks
         self.hooks: bool = meta.get("hooks", False)    # hook events are arriving
         self.claude_id: str = meta.get("claude_id", "")
@@ -581,7 +584,7 @@ class Session:
     # -- persistence and view
 
     def meta(self) -> dict[str, Any]:
-        keys = ("name", "project", "cwd", "created", "agent", "hooks", "claude_id", "transcript",
+        keys = ("name", "project", "cwd", "created", "order", "agent", "fg_agent", "hooks", "claude_id", "transcript",
                 "state", "since", "need", "pin", "seen", "snooze", "activity", "last_message",
                 "last_prompt", "queued", "todos", "notified", "log")
         meta = {k: getattr(self, k) for k in keys}
@@ -605,7 +608,7 @@ class Session:
     def view(self) -> dict[str, Any]:
         return {
             "id": self.id, "name": self.name, "label": self.label(), "project": self.project,
-            "cwd": self.cwd, "created": self.created, "agent": self.agent or self.fg_agent,
+            "cwd": self.cwd, "created": self.created, "order": self.order, "agent": self.agent or self.fg_agent,
             "hooks": self.hooks, "fg": self.fg, "title": self.title, "state": self.state,
             "since": self.since, "need": self.need, "pin": self.pin, "seen": self.seen,
             "snooze": self.snooze, "activity": self.activity,
@@ -651,21 +654,26 @@ class Session:
                 env["PATH"] = f"{BIN}:{claude_bin_dir()}:{env['PATH'].split(':', 1)[1]}"
         if CLAUDE_ARGS:
             env["MUTE_CLAUDE_ARGS"] = CLAUDE_ARGS
-        if os.path.basename(SHELL) == "bash":
-            # `claude` typed by hand (aliases included) loads mute's hooks too: a function
-            # exported into this shell only, so nothing changes outside mute.
-            env["MUTE_HOOKS"] = str(HOOKS_FILE)
+        bash = os.path.basename(SHELL) == "bash"
+        if bash and (hooks_on() or CLAUDE_ARGS):
+            # `claude` typed by hand (aliases included) loads mute's hooks too (unless [claude]
+            # hooks = false), and this computer's claude_args: a function exported into this
+            # shell only, so nothing changes outside mute.
+            settings = ""
+            if hooks_on():
+                env["MUTE_HOOKS"] = str(HOOKS_FILE)
+                settings = '--settings "$MUTE_HOOKS" '
             env["BASH_FUNC_claude%%"] = ('() {  case " $* " in\n'
                                         '    *" --settings "*) command claude "$@" ;;\n'
-                                        '    *) command claude --settings "$MUTE_HOOKS" $MUTE_CLAUDE_ARGS "$@" ;;\n'
+                                        f'    *) command claude {settings}$MUTE_CLAUDE_ARGS "$@" ;;\n'
                                         '  esac\n}')
         # The shell writes its pid before it starts, so the foreground program can be found.
         # (Through bash itself when it is the shell: dash drops the exported function.) On
         # another computer bash reads mute's rcfile, which puts mute's PATH back after the profile.
-        rc = REMOTE and "MUTE_HOOKS" in env
+        rc = REMOTE and bash
         proc = await asyncio.create_subprocess_exec(
             *DTACH_CMD, "-n", str(sock_path(sid)), "-z",
-            SHELL if "MUTE_HOOKS" in env else "/bin/sh", "-c",
+            SHELL if bash else "/bin/sh", "-c",
             'echo $$ > "$1"; exec "$2" --rcfile "$3" -i' if rc else 'echo $$ > "$1"; exec "$2" -l',
             "mute", str(pid_path(sid)), SHELL, str(RCFILE), cwd=cwd, env=env)
         if await proc.wait() != 0:
@@ -923,11 +931,12 @@ class Session:
                 self.shell_pid = int(pid_path(self.id).read_text().strip())
             except (OSError, ValueError):
                 pass
-        fg = ""
+        fg, fg_pid = "", 0
         p = procs.get(self.shell_pid)
         if p:
             _, pgid, tpgid, _ = p
             if tpgid > 0 and tpgid != pgid:
+                fg_pid = tpgid
                 leader = procs.get(tpgid) or next((q for q in procs.values() if q[1] == tpgid), None)
                 fg = program_name(leader[3]) if leader else ""
                 self.fg_args = leader[3] if leader else ""
@@ -945,6 +954,16 @@ class Session:
             self.fg_agent = agent
             self.agent_since = now()
             changed = True
+        if agent == "claude" and not self.hooks and fg_pid:
+            # No hooks ([claude] hooks = false, or a Claude started without them) to say which
+            # conversation runs here: Claude's own file for its pid does. A restart resumes it.
+            try:
+                cid = str(json.loads((CLAUDE_HOME / "sessions" / f"{fg_pid}.json").read_text())["sessionId"])
+            except (OSError, ValueError, KeyError, TypeError):
+                cid = ""
+            if CONVO_ID.fullmatch(cid) and cid != self.claude_id:
+                self.claude_id = cid
+                changed = True
         if self.hooks:
             # Claude killed without a SessionEnd: the shell is back in the foreground.
             # (Anything else in the foreground may be a program Claude itself started.)
@@ -1366,7 +1385,8 @@ STAGES = ["plan", "build", "pr", "ci", "review", "merged"]
 
 
 def project_sessions(pid: str) -> list[Session]:
-    return [s for s in Session.all.values() if s.project == pid]
+    """In their order: the page shows them so, and a drag sets it."""
+    return sorted((s for s in Session.all.values() if s.project == pid), key=lambda s: s.order)
 
 
 def project_view(p: dict[str, Any]) -> dict[str, Any]:
@@ -2104,10 +2124,17 @@ async def uv_binary(system: str, machine: str) -> bytes:
     return binary
 
 
+# Ends the CLAUDE.md sent to another computer. CLAUDE_CONFIG_DIR keeps Claude there from reading
+# that computer's own ~/.claude/CLAUDE.md (and Claude warns about it): this reads it after ours,
+# where there is one (`~` is the home there; a missing import is skipped). Asked for on 2026-12-16.
+OWN_CLAUDE_MD = b"\n\n<!-- Added by mute: this computer's own instructions too, where it has some. -->\n@~/.claude/CLAUDE.md\n"
+
+
 def claude_settings_files(far_dir: str) -> list[tuple[str, bytes, int]]:
     """[remote] claude_files from this computer's Claude folder (links followed), for the
     other computer's CLAUDE_CONFIG_DIR, `far_dir` there. settings.json's ~/.claude paths
-    become far_dir, and [remote] drop_hooks are left out of it."""
+    become far_dir, and [remote] drop_hooks are left out of it. CLAUDE.md also imports the
+    other computer's own (OWN_CLAUDE_MD)."""
     cfg = remote_settings()
     found: dict[str, Path] = {}
     for pattern in cfg["claude_files"] or []:
@@ -2126,7 +2153,11 @@ def claude_settings_files(far_dir: str) -> list[tuple[str, bytes, int]]:
             continue
         if rel == "settings.json":
             data = claude_settings_json(data, [str(x) for x in cfg["drop_hooks"] or []], far_dir)
+        if rel == "CLAUDE.md":
+            data = data.rstrip(b"\n") + OWN_CLAUDE_MD
         members.append((f"claude/{rel}", data, 0o755 if os.access(f, os.X_OK) else 0o644))
+    if "CLAUDE.md" not in found:
+        members.append(("claude/CLAUDE.md", OWN_CLAUDE_MD.lstrip(b"\n"), 0o644))
     return members
 
 
@@ -2218,11 +2249,12 @@ async def api_claude_state(request: web.Request) -> web.Response:
 
 
 def remote_config() -> bytes:
-    """The config.toml mute runs with over there: no ntfy (the bell here pushes), and the
-    same wait before a waiting note."""
+    """The config.toml mute runs with over there: no ntfy (the bell here pushes), the same
+    wait before a waiting note, and the same [claude] hooks (read when mute starts there)."""
     after = float(CONFIG["notify"].get("waiting_after_minutes") or 0)
     return (f"# Written by the mute on {HOST}; changes are lost.\n[notify]\nwaiting_after_minutes = {after}\n"
-            "[ntfy]\npush_after_minutes = 0\npush_cmd = \"\"\n").encode()
+            "[ntfy]\npush_after_minutes = 0\npush_cmd = \"\"\n"
+            f"[claude]\nhooks = {'true' if hooks_on() else 'false'}\n").encode()
 
 
 _CLAUDE_HERE = ""
@@ -3097,15 +3129,22 @@ def get_project(request: web.Request) -> dict[str, Any]:
     return p
 
 
+def hooks_on() -> bool:
+    """[claude] hooks in the config: whether Claude started in a session loads mute's hooks."""
+    return CONFIG.get("claude", {}).get("hooks", True) is not False
+
+
 def with_hooks(command: str) -> str:
-    """`claude …` gets the hook settings, so the session reports what it is doing."""
+    """`claude …` as mute types it: with the hook settings, so the session reports what it is
+    doing (unless [claude] hooks = false), and with this computer's claude_args."""
     try:
         words = shlex.split(command)
     except ValueError:
         return command
     if words and words[0] == "claude" and "--settings" not in words:
+        settings = f" --settings {shlex.quote(str(HOOKS_FILE))}" if hooks_on() else ""
         extra = f" {CLAUDE_ARGS}" if CLAUDE_ARGS else ""
-        return f"claude --settings {shlex.quote(str(HOOKS_FILE))}{extra}" + command[len("claude"):]
+        return f"claude{settings}{extra}" + command[len("claude"):]
     return command
 
 
@@ -3387,7 +3426,9 @@ async def restore_session(sid: str, meta: dict[str, Any]) -> None:
     project = str(meta.get("project") or "")
     if project not in PROJECTS:
         project = ""
-    cid = str(meta.get("claude_id") or "") if meta.get("agent") == "claude" else ""
+    # Claude was running there: its hooks said so, or (without hooks) the terminal showed it.
+    claude = meta.get("agent") == "claude" or meta.get("fg_agent") == "claude"
+    cid = str(meta.get("claude_id") or "") if claude else ""
     cwd, command, why = str(meta.get("cwd") or ""), "", ""
     if cid and CONVO_ID.fullmatch(cid):
         convo = await asyncio.to_thread(find_conversation, cid, claude_ids())
@@ -3411,7 +3452,7 @@ async def restore_session(sid: str, meta: dict[str, Any]) -> None:
                 break
             await asyncio.sleep(1)
     cut = bool(command) and meta.get("state") in ("working", "needs")
-    keep = {k: meta[k] for k in ("created", "log", "last_message", "last_prompt", "todos", "size") if k in meta}
+    keep = {k: meta[k] for k in ("created", "order", "log", "last_message", "last_prompt", "todos", "size") if k in meta}
     keep["seen"] = False if cut else bool(meta.get("seen", True))
     if not is_alive(sock_path(sid)):
         sock_path(sid).unlink(missing_ok=True)
@@ -3437,7 +3478,17 @@ async def api_session_update(request: web.Request) -> web.Response:
         project = str(body["project"] or "")
         if project and project not in PROJECTS:
             raise web.HTTPBadRequest(text="No such project")
+        if project != s.project and "order" not in body:  # last in its new project, as a dropped project goes
+            s.order = max([now()] + [x.order + 1 for x in project_sessions(project)])
         s.project = project
+    if "order" in body:  # dropped before or after another session: the page sends the midpoint
+        try:
+            order = float(body["order"])
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(text="order must be a number")
+        if not math.isfinite(order):
+            raise web.HTTPBadRequest(text="order must be a number")
+        s.order = order
     if "pin" in body:
         pin = body["pin"]
         by = "agent" if body.get("by") == "agent" else "you"
