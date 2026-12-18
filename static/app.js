@@ -1437,7 +1437,7 @@ function openTerm(t) {
     const core = t.term?._core;
     if (core) { core._keyDownSeen = false; core._keyPressHandled = false; }
   });
-  t.term.onData(d => sendBytes(t, new TextEncoder().encode(d)));
+  t.term.onData(d => { if (!(t.replaying && TERM_REPLY.test(d))) sendBytes(t, new TextEncoder().encode(d)); });
   t.term.onBinary(d => sendBytes(t, Uint8Array.from(d, c => c.charCodeAt(0))));
   t.term.onResize(({ cols, rows }) => sendResize(t, cols, rows));
   // Copy on select, as in webterm: on mouseup, while the browser still counts the click.
@@ -1449,6 +1449,10 @@ function openTerm(t) {
   connectTerm(t);
 }
 
+// What xterm.js types by itself, answering a program's question (device attributes, a colour, a
+// mode, the cursor, focus, the window): the server's TERM_REPLIES.
+const TERM_REPLY = /^(?:\x1b\[[?>=]?[\d;]*[cRnt]|\x1b\[\?[\d;]*\$y|\x1b\[\?[\d;]*u|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[\s\S]*?\x1b\\)+$/;
+
 function connectTerm(t) {
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/term/${t.sid}`);
   ws.binaryType = 'arraybuffer';
@@ -1458,7 +1462,18 @@ function connectTerm(t) {
     t.term.reset();  // the server replays the recent output first
     if (t.pane.isConnected) fitTerm(t);
   };
-  ws.onmessage = e => t.term.write(new Uint8Array(e.data));
+  let replay = true;  // the first message is the recent output, replayed (ws_term's join)
+  ws.onmessage = e => {
+    const data = new Uint8Array(e.data);
+    if (!replay) { t.term.write(data); return; }
+    // xterm.js answers the questions in it (Claude Code asks several as it starts) as if they
+    // were new, typing the answers into whatever runs now: `^[[?1;2c^[]11;rgb:0000/…` showed in
+    // terminals at every open, reload and restart of mute (2026-12-18). Those are dropped until
+    // it has read the replay; what comes after is answered.
+    replay = false;
+    t.replaying = ws;
+    t.term.write(data, () => { if (t.replaying === ws) t.replaying = null; });
+  };
   ws.onclose = e => {
     if (t.ws !== ws || !terms.has(t.sid)) return;
     if (e.code === 4000) { t.term.write('\r\n\x1b[2m[session ended]\x1b[0m\r\n'); return; }

@@ -212,6 +212,7 @@ These are also in `plan.md`:
   - A proxy or a sleep can leave that socket dead without closing it, and the server's heartbeat pings never reach the page's script. So the page sends `ping` (the server answers `{"type":"pong"}`): every 15 s, on returning to the tab, and after starting something. A socket that stays silent is replaced (`probeEvents`).
   - What a dialog creates is added to `S` from the server's reply (`learn`), so it shows without waiting for the socket.
   - `/static/*` is sent with `Cache-Control: no-cache`, so a browser revalidates instead of running an old `app.js`.
+- A terminal's first message over `/ws/term` is its replay (`Term.join` queues the history first; `ws_term_remote` passes it on as is). xterm.js answers the questions in it as if they were new (Claude Code asks for device attributes, the background colour, modes as it starts; mode 1004 reports the focus at once), and those answers were typed into whatever ran by then: `^[[?1;2c^[]11;rgb:0000/0000/0000^[\…` in terminals after an open, a reload or a restart of mute (seen on 2026-12-18). So `connectTerm` sets `t.replaying` until xterm's write callback for the replay, and `onData` drops what `TERM_REPLY` (the server's `TERM_REPLIES`, plus window reports) matches meanwhile; typing still goes through. `tests/replies_ui.py`.
 - On a wide screen, `render()` fills three areas separately:
   - `#side`: `explorerView`, or a plugin's side view;
   - `#view`: the main area;
@@ -261,6 +262,7 @@ uv run --no-project --python 3.13 --with playwright==1.63.0 python -I tests/vms_
 uv run --no-project --with playwright==1.63.0 python -I tests/project_terminal.py /tmp/shots [firefox]   # a session open inside its project page; it must stay put
 uv run --no-project --with playwright==1.63.0 python -I tests/folders_ui.py /tmp/shots [firefox]        # a sub-project's inherited folder: breadcrumb, New shell, dialogs
 uv run --no-project --with playwright==1.63.0 python -I tests/input_ui.py /tmp/shots [firefox]          # emoji from a picker, into a terminal and a rename box
+uv run --no-project --with playwright==1.63.0 python -I tests/replies_ui.py /tmp/shots [firefox]        # a terminal opened (and reloaded) answers none of the questions in its replay; one asked live is answered once; typing gets through
 uv run --no-project --with playwright==1.63.0 python -I tests/slack_ui.py /tmp/slack-shots [firefox]      # the Slack plugin on the fake slackntfy, desktop + phone, live messages dropped in
 uv run --no-project --with aiohttp python -I tests/remote_test.py                                        # another computer through the fake ssh: deploy, sessions, terminal, hooks, notes, projects, a worktree there, a restart there, removal
 uv run --no-project --with playwright==1.63.0 python -I tests/remote_ui.py /tmp/remote-shots [firefox]  # Add a computer, its group in the Explorer (folding it too), its shell, offline, phone, removal
