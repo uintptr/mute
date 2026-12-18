@@ -838,7 +838,7 @@ function projectRow(p, depth) {
   const row = `<div class="trow proj${sel ? ' sel' : ''}${own ? ' colored' : ''}" style="--d:${depth}${own ? `;--pc:${own}` : ''}" draggable="${!edit}" data-drag="project" data-pid="${p.id}" data-key="tp-${p.id}${edit ? '-edit' : ''}">
     <button type="button" class="tw" data-act="fold" data-pid="${p.id}" ${has ? `aria-label="${open ? 'Fold' : 'Unfold'} ${esc(p.name)}" aria-expanded="${open}"${children.length ? ` title="${open ? 'Fold' : 'Unfold'} · Alt+click: everything inside too"` : ''}` : 'disabled aria-hidden="true" tabindex="-1"'}>${has ? CHEVRON : ''}</button>
     ${edit ? `<span class="tl">${icon}${renameInput(p.name, 'Project name')}</span>`
-      : `<a class="tl" href="#/project/${p.id}" draggable="false" title="${esc(`${p.name}${p.worktree_of ? ` · a worktree of ${showPath(p.worktree_of, hostOf(p))}` : ''} · ${holder}: ${p.blocker}${p.gh?.number ? ` · PR #${p.gh.number}: ${prStatus(p.gh)[0]}` : ''} (double-click to rename, right-click for colour and more)`)}">${icon}<span class="nm">${esc(p.name)}</span></a>`}
+      : `<a class="tl" href="#/project/${p.id}" draggable="false" title="${esc(`${p.name}${p.worktree_of ? ` · a worktree of ${showPath(p.worktree_of, hostOf(p))}` : ''} · ${holder}: ${p.blocker}${p.gh?.number ? ` · PR #${p.gh.number}: ${prStatus(p.gh)[0]}` : ''} (${has ? 'click to open and fold or unfold, ' : ''}double-click to rename, right-click for colour and more)`)}">${icon}<span class="nm">${esc(p.name)}</span></a>`}
     ${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}</div>`;
   return row + (open ? children.map(c => projectRow(c, depth + 1)).join('') + ss.map(s => sessionLeaf(s, depth + 1)).join('') : '');
 }
@@ -2463,6 +2463,21 @@ document.addEventListener('change', e => {
 document.addEventListener('submit', async e => {
   const form = e.target;
   const kind = form.dataset.form;
+// A click on a project's row in the Explorer folds or unfolds it, and shows its page too, as in
+// VS Code (asked for on 2026-12-18; picked over a click that only folds, and over one that folds
+// only the project already shown). Alt+click folds everything inside, as on the chevron, without
+// following the link (a browser would download it). A double-click (rename) folds and unfolds:
+// nothing changes. Not on a phone: its Projects page gives way to the project's, and the fold
+// would only show on coming back.
+document.addEventListener('click', e => {
+  const a = e.target.closest?.('#side .trow.proj a.tl');
+  if (!a || !wide.matches || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const row = a.closest('.trow.proj');
+  if (row.querySelector('.tw')?.disabled) return;  // nothing inside to fold
+  if (e.altKey) e.preventDefault();
+  ACTIONS.fold({ pid: row.dataset.pid }, e);
+});
+
   if (!kind) return;
   e.preventDefault();
   const f = Object.fromEntries(new FormData(form));

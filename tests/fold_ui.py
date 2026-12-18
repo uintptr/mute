@@ -1,5 +1,6 @@
 """Folding in the Explorer, on the throwaway mute (tests/test-server, port 7710): a click on a
 project's chevron folds it alone; Alt+click, or its menu, folds or unfolds everything inside it.
+A click on its name folds or unfolds it too, and opens its page (not on a phone).
 Then a session's right-click menu: Rename, Waiting on… / Park, Close.
 Chromium by default, or the browser named second. Screenshots go to OUT.
 
@@ -119,6 +120,46 @@ try:
         check("a project without sub-projects has neither", m.locator("button", has_text="everything inside").count() == 0)
         page.keyboard.press("Escape")
 
+        # A click on a project's name folds or unfolds it, and opens its page, as in VS Code
+        # (asked for on 2026-12-18).
+        name = lambda n: prow(n).locator("a.tl")
+        where = lambda: page.evaluate("location.hash")
+        name("Mid").click()
+        page.wait_for_timeout(200)
+        check("a click on a folded project's name unfolds it", shown("Deep") and chev("Mid").get_attribute("aria-expanded") == "true")
+        check("…and opens its page", where() == f"#/project/{pid['Mid']}", where())
+        name("Mid").click()
+        page.wait_for_timeout(200)
+        check("a second click folds it again, its page still shown", hidden("Deep") and pid["Mid"] in stored() and where() == f"#/project/{pid['Mid']}", where())
+        name("Top").click(modifiers=["Alt"])
+        page.wait_for_timeout(200)
+        check("Alt+click on the name folds everything inside", hidden("Mid", "Deep", "Side") and {pid["Top"], pid["Mid"], pid["Side"]} <= stored(), stored())
+        check("…without following the link", where() == f"#/project/{pid['Mid']}", where())
+        name("Top").click(modifiers=["Alt"])
+        page.wait_for_timeout(200)
+        check("and unfolds everything inside again", shown("Mid", "Deep", "Side") and not ({pid["Top"], pid["Mid"], pid["Deep"], pid["Side"]} & stored()), stored())
+        name("Lone").dblclick()
+        prow("Lone").locator("input.rename").wait_for(timeout=3000)
+        check("a double-click renames, and leaves it as it was (open)", pid["Lone"] not in stored(), stored())
+        page.keyboard.press("Escape")
+        empty = call("POST", "/api/projects", {"name": "Fold Empty"})["id"]
+        pid["Empty"] = empty
+        prow("Empty").wait_for()
+        name("Empty").click()
+        page.wait_for_timeout(200)
+        check("a project with nothing inside: opened, not marked folded", where() == f"#/project/{empty}" and empty not in stored(), stored())
+        page.screenshot(path=f"{OUT}/fold-click-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 600, "height": 400})
+
+        phone = br.new_page(viewport={"width": 390, "height": 844}, is_mobile=BROWSER != "firefox", has_touch=True)
+        phone.goto(f"{BASE}/#/projects")
+        before = json.loads(phone.evaluate("localStorage.getItem('mute.folded') || '[]'"))
+        phone.locator(f'.trow.proj[data-pid="{pid["Top"]}"] a.tl').tap()
+        phone.wait_for_timeout(300)
+        check("phone: a tap opens the project, folding nothing",
+              phone.evaluate("location.hash") == f"#/project/{pid['Top']}" and json.loads(phone.evaluate("localStorage.getItem('mute.folded') || '[]'")) == before,
+              phone.evaluate("location.hash"))
+        phone.close()
+
         # A session's menu: Rename, Waiting on… / Park (or back), and Close.
         def smenu(name):
             srow(name).locator("a.tl").click(button="right")
@@ -161,8 +202,9 @@ try:
 finally:
     for s in sid.values():
         call("DELETE", f"/api/sessions/{s}")
-    for name in ("Deep", "Mid", "Side", "Top", "Lone"):
-        call("DELETE", f"/api/projects/{pid[name]}")
+    for name in ("Deep", "Mid", "Side", "Top", "Lone", "Empty"):
+        if name in pid:
+            call("DELETE", f"/api/projects/{pid[name]}")
 
 print("ALL OK" if not fails else f"{len(fails)} FAILED")
 sys.exit(1 if fails else 0)

@@ -101,7 +101,7 @@ The Explorer is a tree of projects, with their sub-projects and sessions inside 
 
 A project that holds others shows how many sessions are waiting on you, its sub-projects' included. On a phone, use the "Inside" field in a project's settings instead of dragging.
 
-The arrow left of a project folds it, and folds stay as they are in this browser. Alt+click on the arrow folds or unfolds the project with everything inside it, as in VS Code; the button at the top of the Explorer folds or unfolds every project.
+A click on a project's name, or on the arrow left of it, folds or unfolds it, and folds stay as they are in this browser. The click on its name also opens its page, as in VS Code. Alt+click on either folds or unfolds the project with everything inside it (Alt+click on the name leaves the page as it was), and a double-click on the name renames it, leaving it as it was. On a phone, a tap on a project's name only opens it; the button at the top of the Explorer folds or unfolds every project.
 
 Double-click a name in the Explorer, or press F2 on it, to rename it. Right-click a project (long-press on a phone) for a menu with:
 - its colour: one of twelve, none, or any colour from the picker;
