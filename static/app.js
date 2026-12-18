@@ -191,7 +191,7 @@ function toast(msg, err = false) {
   el.textContent = msg;
   el.className = `on${err ? ' err' : ''}`;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { el.className = ''; }, err ? 5000 : 2200);
+  toast.timer = setTimeout(() => { el.className = ''; }, Math.min(12000, Math.max(err ? 5000 : 2200, msg.length * 50)));  // a long one stays to be read
 }
 
 // Behind a sign-in proxy (mute.uintptr.ca), a page left open outlives its sign-in: the live
@@ -1943,6 +1943,7 @@ function newSessionDialog(opts = {}) {
     if (!on) return;
     const hint = dlg.querySelector('[data-wt-hint]');
     const say = () => { const info = wtInfo.get(wp.id); hint.textContent = worktreeHint(info, $f('branch').value, hostOf(wp));
+      form.dataset.copies = info?.include?.length || 0;  // for Start's "then copying…"
       hint.classList.toggle('bad', !!info?.branches.find(b => b.name === $f('branch').value.trim())?.at); };
     $f('branch').oninput = say;
     say();
@@ -2107,6 +2108,7 @@ function worktreeDialog(pid) {
   api('GET', `/api/projects/${p.id}/branches`).then(r => {
     if (!form.isConnected) return;
     info = r;
+    form.dataset.copies = r.include?.length || 0;
     form.querySelector('#wt-branches').innerHTML = r.branches.map(b => `<option value="${esc(b.name)}">`).join('');
     say();
   }, e => { if (form.isConnected) hint.textContent = e.message; });
@@ -2121,9 +2123,25 @@ function worktreeHint(info, typed, host) {
   const where = showPath(`${info.root}/${b.replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'branch'}`, host);
   const x = info.branches.find(y => y.name === b);
   if (x?.at) return `Already checked out in ${showPath(x.at, host)}: git takes a branch in one folder at a time`;
-  if (x?.local) return `Your branch ${b}, in ${where}`;
-  if (x?.remote) return `origin’s ${b}, tracked, in ${where}`;
-  return `A new branch from ${info.base}, in ${where}`;
+  const what = x?.local ? `Your branch ${b}, in ${where}` : x?.remote ? `origin’s ${b}, tracked, in ${where}` : `A new branch from ${info.base}, in ${where}`;
+  return what + copiesHint(info.include);
+}
+
+// What .worktreeinclude has a new worktree copy from the main clone (issue #1, 2026-12-18): said in
+// the dialogs before, by their button while it copies (a big folder takes tens of seconds), and after.
+function copiesHint(paths = []) {
+  if (!paths.length) return '';
+  const names = paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
+  return `; then copies ${names} from the main clone (its .worktreeinclude)`;
+}
+// What to say once a worktree is made, in one toast (each replaces the last): origin not fetched,
+// what was copied, what wasn't.
+function worktreeNote(p) {
+  const copied = p.copied || [], skipped = p.skipped || [];
+  const done = copied.map(c => c.how === 'cloned' ? `${c.path} (cloned)` : c.path).join(', ');
+  const left = skipped.map(c => `${c.path} (${c.why})`).join(', ');
+  const text = [p.warning, done && `Copied from the main clone: ${done}`, left && `Not copied: ${left}`].filter(Boolean).join('. ');
+  return text ? { text, bad: !!p.warning || skipped.some(c => c.why !== 'already there') } : null;
 }
 
 // ----- other computers
@@ -2445,6 +2463,21 @@ document.addEventListener('click', e => {
   fn({ ...el.dataset }, e);  // the click too: its modifier keys
 });
 
+// A click on a project's row in the Explorer folds or unfolds it, and shows its page too, as in
+// VS Code (asked for on 2026-12-18; picked over a click that only folds, and over one that folds
+// only the project already shown). Alt+click folds everything inside, as on the chevron, without
+// following the link (a browser would download it). A double-click (rename) folds and unfolds:
+// nothing changes. Not on a phone: its Projects page gives way to the project's, and the fold
+// would only show on coming back.
+document.addEventListener('click', e => {
+  const a = e.target.closest?.('#side .trow.proj a.tl');
+  if (!a || !wide.matches || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const row = a.closest('.trow.proj');
+  if (row.querySelector('.tw')?.disabled) return;  // nothing inside to fold
+  if (e.altKey) e.preventDefault();
+  ACTIONS.fold({ pid: row.dataset.pid }, e);
+});
+
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.dataset.change === 'color') {
@@ -2463,21 +2496,6 @@ document.addEventListener('change', e => {
 document.addEventListener('submit', async e => {
   const form = e.target;
   const kind = form.dataset.form;
-// A click on a project's row in the Explorer folds or unfolds it, and shows its page too, as in
-// VS Code (asked for on 2026-12-18; picked over a click that only folds, and over one that folds
-// only the project already shown). Alt+click folds everything inside, as on the chevron, without
-// following the link (a browser would download it). A double-click (rename) folds and unfolds:
-// nothing changes. Not on a phone: its Projects page gives way to the project's, and the fold
-// would only show on coming back.
-document.addEventListener('click', e => {
-  const a = e.target.closest?.('#side .trow.proj a.tl');
-  if (!a || !wide.matches || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
-  const row = a.closest('.trow.proj');
-  if (row.querySelector('.tw')?.disabled) return;  // nothing inside to fold
-  if (e.altKey) e.preventDefault();
-  ACTIONS.fold({ pid: row.dataset.pid }, e);
-});
-
   if (!kind) return;
   e.preventDefault();
   const f = Object.fromEntries(new FormData(form));
@@ -2507,13 +2525,13 @@ document.addEventListener('click', e => {
       break;
     }
     case 'new-session': {
-      let project = f.project;
+      let project = f.project, note = null;
       if (f.wt && project && project !== '+') {
         // A worktree first, and its sub-project; the session starts in it.
         const err = form.querySelector('[data-error]'), submit = form.querySelector('button.primary');
         err.hidden = true;
         submit.disabled = true;
-        submit.textContent = 'Making the worktree…';  // a fetch and a checkout: seconds on a big repo
+        submit.textContent = Number(form.dataset.copies) ? 'Making the worktree, then copying…' : 'Making the worktree…';  // a fetch and a checkout: seconds on a big repo
         let p;
         try {
           p = await api('POST', `/api/projects/${project}/worktree`, { branch: f.branch, name: '' });
@@ -2525,7 +2543,7 @@ document.addEventListener('click', e => {
           return;
         }
         learn('projects', p);
-        if (p.warning) toast(p.warning, true);
+        note = worktreeNote(p);
         project = p.id;
         f.cwd = p.repo;
         f.resume = '';
@@ -2537,8 +2555,9 @@ document.addEventListener('click', e => {
         project = p.id;
       }
       const resume = f.agent === 'claude' ? f.resume || '' : '';
-      const s = await act(api('POST', '/api/sessions', { name: f.name, project, cwd: f.cwd, agent: f.agent, prompt: f.prompt, resume, ...(f.host ? { host: f.host } : {}) }), resume ? 'Resumed' : 'Started');
-      if (!s) return;
+      const s = await act(api('POST', '/api/sessions', { name: f.name, project, cwd: f.cwd, agent: f.agent, prompt: f.prompt, resume, ...(f.host ? { host: f.host } : {}) }), note ? '' : resume ? 'Resumed' : 'Started');
+      if (!s) return;  // its error said, not hidden by the note
+      if (note) toast(note.text, note.bad);
       learn('sessions', s);
       probeEvents();
       dlg.close();
@@ -2561,7 +2580,7 @@ document.addEventListener('click', e => {
       const err = form.querySelector('[data-error]'), submit = form.querySelector('button.primary');
       err.hidden = true;
       submit.disabled = true;
-      submit.textContent = 'Creating…';  // a fetch and a checkout: seconds on a big repo
+      submit.textContent = Number(form.dataset.copies) ? 'Creating, then copying…' : 'Creating…';  // a fetch and a checkout: seconds on a big repo
       let p;
       try {
         p = await api('POST', `/api/projects/${form.dataset.pid}/worktree`, { branch: f.branch, name: f.name || '' });
@@ -2573,7 +2592,8 @@ document.addEventListener('click', e => {
         return;
       }
       learn('projects', p);
-      if (p.warning) toast(p.warning, true);
+      const note = worktreeNote(p);
+      if (note) toast(note.text, note.bad);
       if (f.start && hostAgents(hostOf(p)).includes('claude')) {
         learn('sessions', await act(api('POST', '/api/sessions', { name: p.name, project: p.id, cwd: p.repo, agent: 'claude' })));
       }

@@ -12,6 +12,9 @@ Cleaning up (asked for on 2026-12-17, disk space): the repo's project counts its
 lists them (branch, project, what runs there, size once measured); removal closes what runs there
 when asked, discards uncommitted changes only when asked, clears git's record of a folder deleted
 by hand, and removes a worktree with a submodule; Prune forgets folders that are gone.
+.worktreeinclude (issue #1, 2026-12-18): what it lists and git ignores is copied into a new worktree,
+cloned where the disk can, else plainly up to 100 MB a path; on a Mac, Frees counts what a clone
+doesn't share.
 """
 import os
 import shutil
@@ -41,6 +44,21 @@ def git(folder, *args, ok=True):
 
 def view(pid):
     return next((p for p in call("GET", "/api/state")["projects"] if p["id"] == pid), None)
+
+
+def write(folder, rel, text):
+    path = os.path.join(folder, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def read(folder, rel):
+    try:
+        with open(os.path.join(folder, rel)) as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 base = os.path.realpath(tempfile.mkdtemp(prefix="mute-wt."))
@@ -73,12 +91,14 @@ try:
           and names.get("feature-x", {}).get("remote") and not names["feature-x"]["local"], b)
     check("branches: where worktrees go, and the base", b.get("root") == root and b.get("base") == "origin/master"
           and not b.get("fetch_error"), b)
+    check("no .worktreeinclude: nothing to copy", b.get("include") == [], b.get("include"))
 
     one = call("POST", f"/api/projects/{top}/worktree", {"branch": "fix/one"})
     made.append(one.get("id"))
     folder = os.path.join(root, "fix-one")
     check("a new branch: its worktree beside the clone, a sub-project in it",
           one.get("repo") == folder and os.path.isdir(folder) and one.get("parent") == top and one.get("name") == "fix/one", one)
+    check("…nothing copied into it", one.get("copied") == [] and one.get("skipped") == [], (one.get("copied"), one.get("skipped")))
     check("on that branch, a worktree of the clone", git(folder, "rev-parse", "--abbrev-ref", "HEAD") == "fix/one"
           and one.get("branch") == "fix/one" and one.get("worktree_of") == main, (one.get("branch"), one.get("worktree_of")))
     check("from origin/master, not tracking it", git(folder, "rev-parse", "HEAD") == git(main, "rev-parse", "origin/master")
@@ -229,6 +249,90 @@ try:
     check("the last one, with its project: the -worktrees folder goes too", r.get("id") == feat["id"] and not os.path.exists(root), r)
     call("POST", f"/api/projects/{top}/refresh")
     check("the repo's project counts none now", view(top).get("worktrees") == 0, view(top).get("worktrees"))
+
+    # .worktreeinclude (issue #1, 2026-12-18): what it lists and git ignores is copied from the main
+    # clone into a new worktree: cloned where the disk can (APFS, btrfs, XFS), else copied plainly up
+    # to 100 MB a path. A toolchain (a link in it, 64 MiB for Frees), an .env, a file in a tracked
+    # folder, 101 MB (sparse); and what it lists but git doesn't ignore, an ignored cache it doesn't list.
+    inc_origin, inc_seed, inc = (os.path.join(base, n) for n in ("inc.git", "incseed", "inc"))
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "master", inc_origin], check=True)
+    subprocess.run(["git", "clone", "-q", inc_origin, inc_seed], check=True, capture_output=True)
+    write(inc_seed, ".gitignore", ".env\ntoolchain/\nbig/\ncache/\n*.local\n")
+    write(inc_seed, ".worktreeinclude", ".env\ntoolchain/\nbig/\nnotes.txt\nREADME\nconf/*.local\n")
+    write(inc_seed, "README", "hello\n")
+    write(inc_seed, "conf/app.cfg", "c\n")
+    git(inc_seed, "symbolic-ref", "HEAD", "refs/heads/master")
+    git(inc_seed, "add", ".")
+    git(inc_seed, "commit", "-q", "-m", "start")
+    git(inc_seed, "push", "-q", "origin", "master")
+    git(inc_seed, "checkout", "-q", "-b", "with-env")
+    write(inc_seed, ".env", "the branch's\n")
+    git(inc_seed, "add", "-f", ".env")
+    git(inc_seed, "commit", "-q", "-m", "an .env of its own")
+    git(inc_seed, "push", "-q", "origin", "with-env")
+    subprocess.run(["git", "clone", "-q", inc_origin, inc], check=True, capture_output=True)
+    write(inc, ".env", "secret\n")
+    write(inc, "toolchain/bin/tool", "#!/bin/sh\n")
+    os.symlink("bin/tool", os.path.join(inc, "toolchain", "link"))
+    with open(os.path.join(inc, "toolchain", "blob"), "wb") as f:
+        for _ in range(64):
+            f.write(os.urandom(1 << 20))
+    os.makedirs(os.path.join(inc, "big"))
+    with open(os.path.join(inc, "big", "blob"), "wb") as f:
+        f.truncate(101 * 1024 * 1024)  # over the limit, without taking the disk
+    write(inc, "notes.txt", "n\n")
+    write(inc, "cache/x", "x\n")
+    write(inc, "conf/dev.local", "d\n")
+    itop = call("POST", "/api/projects", {"name": "WT include", "repo": inc})["id"]
+    made.append(itop)
+    b = call("GET", f"/api/projects/{itop}/branches")
+    check(".worktreeinclude: the dialog is told what will be copied",
+          b.get("include") == [".env", "big/", "conf/dev.local", "toolchain/"], b.get("include"))
+    w = call("POST", f"/api/projects/{itop}/worktree", {"branch": "inc-new"})
+    made.append(w.get("id"))
+    wdir = w.get("repo", "")
+    got = {c["path"]: c["how"] for c in w.get("copied", [])}
+    left = {c["path"]: c["why"] for c in w.get("skipped", [])}
+    cloning = "cloned" in got.values()
+    print(f"     (this disk {'clones' if cloning else 'cannot clone: plain copies'})")
+    check("copied: the .env, the toolchain, the file in a tracked folder", {".env", "toolchain/", "conf/dev.local"} <= set(got), w)
+    check("…all cloned, or all copied plainly", len(set(got.values())) == 1, got)
+    if cloning:
+        check("the 101 MB folder is cloned too", got.get("big/") == "cloned", w)
+    else:
+        check("the 101 MB folder is not copied plainly, and the reply says why",
+              "100 MB" in left.get("big/", "") and not os.path.exists(os.path.join(wdir, "big")), left)
+    check("their content, and the link in the toolchain, as they were",
+          read(wdir, ".env") == "secret\n" and read(wdir, "conf/dev.local") == "d\n"
+          and os.readlink(os.path.join(wdir, "toolchain", "link")) == "bin/tool"
+          and os.path.getsize(os.path.join(wdir, "toolchain", "blob")) == 64 << 20)
+    check("not what git doesn't ignore, nor an ignored cache it doesn't list; the tracked README from the checkout",
+          read(wdir, "notes.txt") is None and not os.path.exists(os.path.join(wdir, "cache")) and read(wdir, "README") == "hello\n")
+    check("no probe file left", not [n for n in os.listdir(wdir) if n.startswith(".mute-clone-probe")], os.listdir(wdir))
+    lines = [e["text"] for e in call("GET", f"/api/projects/{w.get('id')}/log")]
+    check("the project's log says what was copied", any(t.startswith("Copied from the main clone (.worktreeinclude): ") for t in lines), lines)
+
+    # What removing it frees: on a Mac, only what isn't shared with a clone; elsewhere, du.
+    r = call("GET", f"/api/projects/{itop}/worktrees/size?path={wdir}")
+    if sys.platform == "darwin":
+        check("Frees on a Mac: the cloned 64 MiB count for almost nothing", r.get("size", 1 << 40) < 16 << 20, r)
+        with open(os.path.join(wdir, "toolchain", "blob"), "r+b") as f:
+            f.write(os.urandom(8 << 20))
+        r = call("GET", f"/api/projects/{itop}/worktrees/size?path={wdir}")
+        check("…and 8 MiB rewritten in the clone, about that much", 8 << 20 <= r.get("size", 0) < 24 << 20, r)
+    else:
+        check("Frees here: du, the 64 MiB counted", r.get("size", 0) >= 64 << 20, r)
+
+    e = call("POST", f"/api/projects/{itop}/worktree", {"branch": "with-env"})
+    made.append(e.get("id"))
+    check("what the branch brings is left as it is", {"path": ".env", "why": "already there"} in e.get("skipped", [])
+          and read(e.get("repo", ""), ".env") == "the branch's\n" and "toolchain/" in {c["path"] for c in e.get("copied", [])}, e)
+    for x in (w, e):
+        r = call("DELETE", f"/api/projects/{x.get('id')}?worktree=1")
+        check(f"{x.get('name')}: removed with what was copied (ignored: no changes)", r.get("id") == x.get("id")
+              and not os.path.exists(x.get("repo", "")), r)
+        made.remove(x.get("id"))
+    check("inc's main clone keeps its own", read(inc, ".env") == "secret\n" and os.path.getsize(os.path.join(inc, "toolchain", "blob")) == 64 << 20)
 finally:
     for s in sessions:
         call("DELETE", f"/api/sessions/{s}")

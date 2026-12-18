@@ -55,12 +55,18 @@ origin, seed, main = (os.path.join(base, n) for n in ("origin.git", "seed", "rep
 subprocess.run(["git", "init", "-q", "--bare", "-b", "master", origin], check=True)
 subprocess.run(["git", "clone", "-q", origin, seed], check=True, capture_output=True)
 git(seed, "symbolic-ref", "HEAD", "refs/heads/master")
-git(seed, "commit", "-q", "--allow-empty", "-m", "start")
+for name, text in ((".gitignore", ".env\n"), (".worktreeinclude", ".env\n")):  # an .env each new worktree gets
+    with open(os.path.join(seed, name), "w") as f:
+        f.write(text)
+git(seed, "add", ".")
+git(seed, "commit", "-q", "-m", "start")
 git(seed, "push", "-q", "origin", "master")
 git(seed, "checkout", "-q", "-b", "feature-x")
 git(seed, "commit", "-q", "--allow-empty", "-m", "feature")
 git(seed, "push", "-q", "origin", "feature-x")
 subprocess.run(["git", "clone", "-q", origin, main], check=True, capture_output=True)
+with open(os.path.join(main, ".env"), "w") as f:
+    f.write("KEY=1\n")
 root = os.path.join(base, "repo-worktrees")
 made = []
 
@@ -108,8 +114,10 @@ try:
         check("a new one: from origin/master, in its folder", "A new branch from origin/master" in hint.inner_text()
               and f"{root}/fix-ui" in hint.inner_text(), hint.inner_text())
         check("the project's name follows the branch", page.locator("#dlg [name=name]").get_attribute("placeholder") == "fix/ui")
+        check("…and what .worktreeinclude has it copy", "then copies .env from the main clone" in hint.inner_text(), hint.inner_text())
         page.screenshot(path=f"{OUT}/worktree-dialog-{BROWSER}.png")
         page.locator("#dlg button.primary").click()
+        check("Create says it copies too", "copying" in page.locator("#dlg button.primary").inner_text(), page.locator("#dlg button.primary").inner_text())
         page.wait_for_function(f"location.hash.startsWith('#/project/') && location.hash !== '#/project/{top}'", timeout=30000)
         new = page.evaluate("location.hash").split("/")[2]
         made.insert(0, new)
@@ -119,6 +127,8 @@ try:
         check("Create opens its project: its folder and branch", page.locator("#view .crumb .cfolder").inner_text() == f"{root}/fix-ui"
               and "fix/ui" in crumb.inner_text() and os.path.isdir(f"{root}/fix-ui"), crumb.inner_text())
         check("the folder's tooltip says whose worktree it is", f"a worktree of {main}" in page.locator("#view .crumb .cfolder").get_attribute("title"))
+        check("the .env copied, and said", os.path.isfile(f"{root}/fix-ui/.env") and "Copied from the main clone: .env" in page.locator("#toast").inner_text(),
+              page.locator("#toast").inner_text())
         wt = page.locator("#view .crumb .cwt")
         check("so does the breadcrumb, after the folder", wt.inner_text() == f"worktree of {main}"
               and crumb.inner_text().index("worktree of") > crumb.inner_text().index("fix-ui"), crumb.inner_text())
@@ -245,6 +255,8 @@ try:
         check("Start: the worktree, its sub-project, and the shell in it",
               wp and wp["parent"] == top and wp["repo"] == f"{root}/fix-session" and os.path.isdir(f"{root}/fix-session")
               and ws and ws["cwd"] == f"{root}/fix-session", (wp, ws))
+        check("…with its .env copied, and said", os.path.isfile(f"{root}/fix-session/.env")
+              and "Copied from the main clone: .env" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
         if ws:
             call("DELETE", f"/api/sessions/{ws['id']}")
         check("no page errors", not errors, errors)

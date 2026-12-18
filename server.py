@@ -1897,7 +1897,151 @@ async def api_project_branches(request: web.Request) -> web.Response:
         b = branches.setdefault(name, {"name": name, "local": False, "remote": False, "at": at.get(name, "")})
         b[kind] = True
     return web.json_response({"main": main, "root": worktree_root(main), "base": await default_base(main),
-                              "fetch_error": fetch_error, "branches": list(branches.values())[:500]})
+                              "fetch_error": fetch_error, "branches": list(branches.values())[:500],
+                              "include": await worktree_includes(main)})
+
+
+# What a new worktree gets from the main clone (issue #1, 2026-12-18): Claude Code's convention, a
+# .worktreeinclude at the repo's root in gitignore syntax, lists it, and only what matches it and is
+# gitignored is copied (an .env, a toolchain kept out of git); what the checkout brought stays. Claude
+# does this for its own worktrees, and so does the hook that makes them in the user's Claude settings
+# (~/.claude/hooks/worktree.py, which also names its folders by worktree_folder's rule: the two change
+# together). A toolchain can be 15 GB, on laptops short of disk: it is cloned (APFS's clonefile, a
+# reflink on btrfs or XFS), which takes almost no room, and copied plainly only up to WORKTREE_COPY_MAX
+# a path (the user chose 100 MB, the same day).
+WORKTREE_COPY_MAX = 100 * 1024 * 1024
+
+
+async def worktree_includes(main: str) -> list[str]:
+    """What .worktreeinclude has a new worktree copy: paths relative to the main clone, a folder
+    ending in /, none inside another."""
+    listing = os.path.join(main, ".worktreeinclude")
+    if not os.path.isfile(listing):
+        return []
+
+    async def untracked(*which: str) -> list[str]:  # a folder whose whole content is listed, as one
+        code, out, _ = await git(main, "ls-files", "-z", "--others", "--ignored", "--directory", *which, timeout=60)
+        return [x for x in out.split("\0") if x] if code == 0 else []
+
+    wanted, ignored = await untracked(f"--exclude-from={listing}"), await untracked("--exclude-standard")
+    whole = set(ignored)
+    folders = [x for x in ignored if x.endswith("/")]
+    picked: set[str] = set()
+    for w in wanted:
+        if w in whole or any(w.startswith(d) for d in folders):
+            picked.add(w)
+        elif w.endswith("/"):  # a folder listed, only part of which is ignored
+            picked.update(x for x in ignored if x.startswith(w))
+    return sorted(x for x in picked if not any(y != x and y.endswith("/") and x.startswith(y) for y in picked))
+
+
+async def fs_type(path: str) -> str:
+    """The type of the file system `path` is on, from `mount` (macOS): apfs, hfs, smbfs…"""
+    _, out, _ = await run("mount", timeout=10)
+    real, best, kind = os.path.realpath(path), "", ""
+    for line in out.splitlines():
+        m = re.match(r"^.+? on (.+) \(([^,)]+)", line)
+        if m and (real == m[1] or real.startswith(m[1].rstrip("/") + "/")) and len(m[1]) > len(best):
+            best, kind = m[1], m[2].strip()
+    return kind
+
+
+async def can_clone(main: str, folder: str) -> bool:
+    """Whether files of `main` can be cloned into `folder`: one volume, one that clones. (On macOS,
+    cp -c copies plainly where it can't clone, so the volume's type is asked first.)"""
+    try:
+        if os.stat(main).st_dev != os.stat(folder).st_dev:
+            return False
+    except OSError:
+        return False
+    if sys.platform == "darwin":
+        return await fs_type(folder) == "apfs"
+    probe = os.path.join(folder, f".mute-clone-probe-{os.getpid()}")
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"x")
+        return (await run("cp", "--reflink=always", probe, probe + "-2", timeout=10))[0] == 0
+    except OSError:
+        return False
+    finally:
+        for x in (probe, probe + "-2"):
+            with contextlib.suppress(OSError):
+                os.unlink(x)
+
+
+def tree_bytes(path: str, limit: int) -> int:
+    """The bytes in a file or folder (apparent sizes), counted until past `limit`."""
+    if not os.path.isdir(path) or os.path.islink(path):
+        return os.lstat(path).st_size
+    total = 0
+    for top, _, names in os.walk(path):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(top, name)).st_size
+            if total > limit:
+                return total
+    return total
+
+
+def remove_path(path: str) -> None:
+    """A copy that failed halfway: what of it is there."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+
+
+async def copy_includes(main: str, folder: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Copy what .worktreeinclude lists from the main clone into the new worktree at `folder`: what
+    was copied ({path, how: cloned | copied}) and what was not ({path, why})."""
+    copied: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    paths = await worktree_includes(main)
+    clones = bool(paths) and await can_clone(main, folder)
+    mac = sys.platform == "darwin"
+    for rel in paths:
+        name = rel.rstrip("/")
+        src, dst = os.path.join(main, name), os.path.join(folder, name)
+        if os.path.lexists(dst):
+            skipped.append({"path": rel, "why": "already there"})
+            continue
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+        except OSError as e:
+            skipped.append({"path": rel, "why": short(e.strerror or e, 100)})
+            continue
+        if clones:
+            code, _, err = await run_until("cp", *(["-cRp"] if mac else ["-a", "--reflink=always"]), src, dst,
+                                           deadline=asyncio.get_running_loop().time() + 1800)
+            if code == 0:
+                copied.append({"path": rel, "how": "cloned"})
+                continue
+            log.warning("worktree %s: %s not cloned: %s", folder, rel, short(err.strip(), 300))
+            await asyncio.to_thread(remove_path, dst)
+        try:
+            size = await asyncio.to_thread(tree_bytes, src, WORKTREE_COPY_MAX)
+        except OSError as e:
+            skipped.append({"path": rel, "why": short(e.strerror or e, 100)})
+            continue
+        if size > WORKTREE_COPY_MAX:
+            skipped.append({"path": rel, "why": f"over {WORKTREE_COPY_MAX // 1024 // 1024} MB, and this disk can't clone it"})
+            continue
+        code, _, err = await run_until("cp", "-Rp" if mac else "-a", src, dst, deadline=asyncio.get_running_loop().time() + 600)
+        if code == 0:
+            copied.append({"path": rel, "how": "copied"})
+        else:
+            await asyncio.to_thread(remove_path, dst)
+            skipped.append({"path": rel, "why": short(err.strip() or "cp failed", 150)})
+    return copied, skipped
+
+
+def copies_text(copied: list[dict[str, str]], skipped: list[dict[str, str]]) -> str:
+    """A worktree's copies, for its project's log."""
+    done = ", ".join(c["path"] + (" (cloned)" if c["how"] == "cloned" else "") for c in copied)
+    left = "; ".join(f"{s['path']}: {s['why']}" for s in skipped)
+    return " · ".join(x for x in (f"Copied from the main clone (.worktreeinclude): {done}" if done else "",
+                                  f"Not copied: {left}" if left else "") if x)
 
 
 async def api_project_worktree(request: web.Request) -> web.Response:
@@ -1932,12 +2076,21 @@ async def api_project_worktree(request: web.Request) -> web.Response:
         with contextlib.suppress(OSError):
             os.rmdir(worktree_root(main))  # only if it is still empty
         raise web.HTTPConflict(text=short(err.strip() or "git worktree add failed", 500))
+    try:
+        copied, skipped = await copy_includes(main, folder)
+    except Exception as e:  # noqa: BLE001 — the worktree is made: it gets its project all the same
+        log.exception("worktree %s: copying what .worktreeinclude lists failed", folder)
+        copied, skipped = [], [{"path": ".worktreeinclude", "why": short(e, 150)}]
     parent = p.get("parent", "") if p.get("worktree_of") else p["id"]
     child = new_project({"name": str(body.get("name") or "").strip() or branch, "repo": folder, "parent": parent})
     log.info("project %s (%s) created in a worktree of %s: %s", child["id"], child["name"], main, how)
     project_log(child, "you", f"Created in a worktree of {tilde(main)}: {how}")
+    if copied or skipped:
+        log.info("worktree %s: %s", folder, copies_text(copied, skipped))
+        project_log(child, "you", copies_text(copied, skipped))
     await refresh(child)
     view = project_view(child)
+    view["copied"], view["skipped"] = copied, skipped
     if fetch_error:
         view["warning"] = f"Not fetched from origin, so origin's branches may be old: {fetch_error}"
     return web.json_response(view)
@@ -2026,25 +2179,86 @@ def projects_in(folder: str) -> list[dict[str, Any]]:
 # path: (when, bytes). du is slow on a big build tree, so it runs when asked and is kept.
 SIZES: dict[str, tuple[float, int]] = {}
 
+# What removing a folder frees, on a Mac (issue #1, 2026-12-18): du counts the blocks a file shares
+# with a clone, and a worktree's toolchain cloned from the main clone (copy_includes) showed 15 GB
+# where removing it frees 1 MB. APFS knows each file's own: ATTR_CMNEXT_PRIVATESIZE, "the number of
+# bytes that are not trapped inside a clone or snapshot, and which would be freed immediately if the
+# file were deleted" (getattrlist(2)). Summed over the folder, in a Python of its own so that the
+# deadline can kill it; a hard link counts once, as in du; a file it can't read counts its blocks.
+# (Two clones of each other both inside the folder count only what differs, though both go.)
+# Elsewhere, and if this fails, du.
+PRIVATE_SIZE = r"""
+import ctypes, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+getattrlist = libc.getattrlist
+getattrlist.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+getattrlist.restype = ctypes.c_int
+class AttrList(ctypes.Structure):
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16), ("commonattr", ctypes.c_uint32),
+                ("volattr", ctypes.c_uint32), ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                ("forkattr", ctypes.c_uint32)]
+WANT = AttrList(5, 0, 0, 0, 0, 0, 0x8)  # ATTR_BIT_MAP_COUNT; forkattr read as extended: ATTR_CMNEXT_PRIVATESIZE
+OPTIONS = 0x20 | 0x1                    # FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW
+buf = ctypes.create_string_buffer(64)
+total, seen = 0, set()
+for top, _, names in os.walk(sys.argv[1]):
+    for name in names:
+        path = os.path.join(top, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if st.st_nlink > 1:
+            if (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+        if getattrlist(os.fsencode(path), ctypes.byref(WANT), buf, 64, OPTIONS) == 0:
+            length, size = struct.unpack_from("<Iq", buf.raw)  # u_int32 length, then an off_t
+            total += size if length >= 12 else st.st_blocks * 512
+        else:
+            total += st.st_blocks * 512
+print(total)
+"""
 
-async def folder_size(path: str) -> int | None:
-    """du -sk, killed after 110 s (another computer's answer must beat the controller's 120)."""
+
+async def run_until(*args: str, deadline: float) -> tuple[int | None, str, str]:
+    """Run a program, killed at `deadline` (the loop's time): its exit code (None when it could not
+    start or was killed), stdout and stderr."""
+    wait = max(0.1, deadline - asyncio.get_running_loop().time())
     try:
-        proc = await asyncio.create_subprocess_exec("du", "-sk", path, stdin=asyncio.subprocess.DEVNULL,
-                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    except OSError:
-        return None
+        proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    except OSError as e:
+        return None, "", str(e)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), 110)
+        out, err = await asyncio.wait_for(proc.communicate(), wait)
     except asyncio.TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
         await proc.wait()
-        return None
-    try:
-        size = int(out.split()[0]) * 1024  # also when du could not read everything: it still adds up the rest
-    except (IndexError, ValueError):
-        return None
+        return None, "", "took too long"
+    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+async def folder_size(path: str) -> int | None:
+    """What removing `path` would free: APFS's private sizes on a Mac, else du -sk. Both killed 110 s
+    from now (another computer's answer must beat the controller's 120)."""
+    deadline = asyncio.get_running_loop().time() + 110
+    size = None
+    if sys.platform == "darwin":
+        code, out, err = await run_until(sys.executable, "-I", "-c", PRIVATE_SIZE, path, deadline=deadline)
+        try:
+            size = int(out.strip()) if code == 0 else None
+        except ValueError:
+            pass
+        if size is None:
+            log.warning("size of %s: the private sizes could not be read (%s); du instead", path, short(err.strip(), 200))
+    if size is None:
+        _, out, _ = await run_until("du", "-sk", path, deadline=deadline)
+        try:
+            size = int(out.split()[0]) * 1024  # also when du could not read everything: it still adds up the rest
+        except (IndexError, ValueError):
+            return None
     SIZES[os.path.realpath(path)] = (now(), size)
     return size
 
