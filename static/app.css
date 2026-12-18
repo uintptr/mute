@@ -510,3 +510,26 @@ dialog pre.code { max-height: 60vh; }
 .wtinfo .wtchanges { max-height: 120px; font-size: 12px; }
 /* A field set aside, as the Folder of New session once "In a new worktree" is ticked. */
 .field input:disabled, .field select:disabled { opacity: .45; cursor: not-allowed; }
+
+/* A roomier Explorer on wide screens (asked for on 2026-12-17: it felt cramped): larger text and
+   icons, taller rows, wider indents. The phone's Projects page (.tree-page) is roomy already. */
+#side .trow { height: 32px; gap: 3px; font-size: 14.5px; padding: 0 10px 0 calc(8px + var(--d) * 18px);
+  background-image: repeating-linear-gradient(to right, transparent 0 15px, #2E353F 15px 16px);
+  background-size: calc(var(--d) * 18px) 100%; background-position: 8px 0; }
+#side .trow .tl { gap: 8px; }
+#side .trow .tw { width: 20px; height: 28px; }
+#side .trow .tw svg { width: 14px; height: 14px; }
+#side .trow .pico .ico { width: 18px; height: 18px; }
+#side .trow .pico .sdot { width: 8px; height: 8px; }
+#side .trow .kico { width: 17px; height: 18px; }
+#side .trow .kico.shell svg { width: 16px; height: 16px; }
+#side .trow .kico.agent svg { width: 14px; height: 14px; }
+#side .trow .age { font-size: 12.5px; margin-left: 8px; }
+#side .trow .badge { font-size: 12px; line-height: 18px; }
+#side .trow input.rename { height: 26px; }
+#side .tsec { height: 34px; margin-top: 10px; padding: 0 16px; font-size: 12px; }
+#side .tsec.host { height: 36px; padding-left: 6px; }
+#side .tsec.host .hn { font-size: 13.5px; }
+#side .tsub { height: 26px; padding: 0 16px; font-size: 12px; }
+#side .sidehead { height: 42px; padding-left: 16px; font-size: 12px; }
+#side .tree .empty { padding: 6px 16px; font-size: 14px; }
