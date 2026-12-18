@@ -480,7 +480,7 @@ function render() {
 
 function afterRender(needs) {
   document.title = `${needs ? `(${needs}) ` : ''}mute · ${myName()}`;
-  setFavicon(needs);
+  setFavicon(needs, S.sessions.some(s => s.bucket === 'working'));
   for (const sel of $$('select[data-value]')) sel.value = sel.dataset.value;
   const slot = $('#tslot');
   if (slot) mountTerm(slot, slot.dataset.sid);
@@ -523,12 +523,15 @@ function statusBar() {
     ${S.unread ? `<button type="button" class="sb" data-act="bell">${S.unread} unread</button>` : ''}`;
 }
 
-function setFavicon(n) {
+// The tab's icon (asked for on 2026-12-18, picked from four drawn): mute's > and sparkle, the
+// shell and agent icons of the page, the sparkle green when all is quiet and blue while a session
+// works; an amber square with the count when sessions need you (a pinned tab hides the title's).
+// static/favicon.svg is the quiet one, for before this runs and for bookmarks.
+function setFavicon(n, working) {
   const body = n
-    ? `<circle cx="32" cy="32" r="26" fill="#F5B83D"/><text x="32" y="43" font-size="${n > 9 ? 26 : 32}" font-family="sans-serif" font-weight="700" text-anchor="middle" fill="#1A1300">${n > 9 ? '9+' : n}</text>`
-    : '<circle cx="32" cy="32" r="12" fill="#7CD992"/>';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#16191E"/>${body}</svg>`;
-  const href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    ? `<rect width="64" height="64" rx="14" fill="#F5B83D"/><text x="32" y="${n > 9 ? 44 : 46}" font-size="${n > 9 ? 32 : 40}" font-family="sans-serif" font-weight="800" text-anchor="middle" fill="#1A1300">${n > 9 ? '9+' : n}</text>`
+    : `<rect width="64" height="64" rx="14" fill="#16191E"/><path d="M11 19l13 12-13 12" fill="none" stroke="#E6E8EB" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/><path transform="translate(29 25) scale(2.25)" d="${SPARKLE_D}" fill="${working ? '#8FBCFF' : '#7CD992'}"/>`;
+  const href = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body}</svg>`);
   const link = $('#favicon');
   if (link.getAttribute('href') !== href) link.setAttribute('href', href);
 }
@@ -791,7 +794,8 @@ function projectRow(p, depth) {
 // sparkle for an agent (Claude, opencode, …), in its state's colour. It follows what runs now: a
 // shell where Claude starts shows the sparkle until Claude exits.
 const PROMPT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="3"/><path d="m6 9 3 3-3 3"/><path d="M12 15h5"/></svg>';
-const SPARKLE = '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0C6.6 3.6 8.4 5.4 12 6C8.4 6.6 6.6 8.4 6 12C5.4 8.4 3.6 6.6 0 6C3.6 5.4 5.4 3.6 6 0Z" fill="currentColor"/></svg>';
+const SPARKLE_D = 'M6 0C6.6 3.6 8.4 5.4 12 6C8.4 6.6 6.6 8.4 6 12C5.4 8.4 3.6 6.6 0 6C3.6 5.4 5.4 3.6 6 0Z';  // the favicon's too
+const SPARKLE = `<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="${SPARKLE_D}" fill="currentColor"/></svg>`;
 function kindIcon(s) {
   return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}">${s.agent ? SPARKLE : PROMPT}</span>`;
 }
