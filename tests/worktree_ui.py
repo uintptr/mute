@@ -141,6 +141,9 @@ try:
 
         # The menu offers it too, and the same branch is refused there in git's words.
         page.locator(f'#side .trow.proj[data-pid="{new}"] a.tl').click(button="right")
+        check("its menu shows the worktree icon before New worktree…",
+              page.locator('.menu [data-act="new-worktree"] .mico.worktree svg path.br').count() == 1)
+        page.screenshot(path=f"{OUT}/worktree-menu-{BROWSER}.png", clip={"x": 0, "y": 0, "width": 700, "height": 560})
         page.locator('.menu [data-act="new-worktree"]').click()
         page.wait_for_function("document.querySelector('#dlg [data-wt-hint]')?.textContent.includes('branches to pick from')", timeout=20000)
         check("from a worktree's menu: the same repo's dialog", page.locator("#dlg h2").inner_text() == f"New worktree of {main}")

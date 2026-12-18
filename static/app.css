@@ -494,6 +494,14 @@ dialog pre.code { max-height: 60vh; }
 .menu button[role=menuitem] { display: flex; align-items: center; width: 100%; padding: 6px 8px; border: 0; border-radius: 5px; background: none; color: var(--fg); text-align: left; cursor: pointer; }
 .menu button[role=menuitem]:hover, .menu button[role=menuitem]:focus-visible { background: var(--work-bg); outline: none; }
 .menu button[role=menuitem] kbd { margin-left: auto; }
+/* New shell's terminal icon and New session's sparkle, in a column of their own: the other
+   items' text lines up with theirs. */
+.menu:has(.mico) button[role=menuitem] { position: relative; padding-left: 32px; }
+.menu .mico { position: absolute; left: 8px; top: 0; bottom: 0; width: 17px; display: flex; align-items: center; justify-content: center; color: var(--soft); }
+.menu .mico.shell svg { width: 15px; height: 15px; }
+.menu .mico.agent svg { width: 13px; height: 13px; }
+.menu .mico.folder svg, .menu .mico.worktree svg { width: 16px; height: 16px; }
+.menu button[role=menuitem]:hover .mico, .menu button[role=menuitem]:focus-visible .mico { color: var(--fg); }
 .menu button[role=menuitem].danger { color: var(--bad); }
 .menu button[role=menuitem].danger:hover, .menu button[role=menuitem].danger:focus-visible { background: var(--bad-bg); }
 

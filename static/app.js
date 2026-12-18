@@ -2082,8 +2082,8 @@ function hostMenu(name, x, y) {
   const label = name || myName() || 'this computer';
   const online = !h || h.state === 'online';
   openMenu(x, y, `<div class="mhead">${esc(label)}${h ? `<small> · ssh ${esc(h.ssh)} · ${esc(h.state)}</small>` : ''}</div>
-    ${online ? menuItem('new-shell', `New shell on ${label}`, { host: name }) + menuItem('new-session', `New session on ${label}…`, { host: name })
-      + menuItem('new-project', `New project on ${label}…`, { host: name }) : ''}
+    ${online ? menuItem('new-shell', `New shell on ${label}`, { host: name }, '', '', 'shell') + menuItem('new-session', `New session on ${label}…`, { host: name }, '', '', 'agent')
+      + menuItem('new-project', `New project on ${label}…`, { host: name }, '', '', 'folder') : ''}
     ${h ? `${online ? '<hr>' : ''}${online ? '' : menuItem('host-login', 'Log in…', { host: name })}${menuItem('reconnect-host', h.state === 'online' ? 'Reconnect' : 'Try again now', { host: name })}
       ${h.by_password ? menuItem('host-logout', 'Log out (end the password login)', { host: name }) : ''}
       ${h.fixed ? '<div class="mlabel">Set in the config: remove it there</div>' : menuItem('remove-host', 'Remove computer…', { host: name }, '', 'danger')}`
@@ -2563,7 +2563,11 @@ function openMenu(x, y, html) {
   menu.querySelector('button')?.focus({ preventScroll: true });
 }
 
-const menuItem = (act, label, data, key = '', cls = '') => `<button type="button" role="menuitem"${cls ? ` class="${cls}"` : ''} data-act="${act}" ${attrs(data)}>${esc(label)}${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+// `icon`: what the item makes, drawn as the Explorer draws it (asked for on 2026-12-18: New shell
+// and New session looked alike in a menu): a shell's terminal, an agent's sparkle, a project's
+// folder, a worktree's. A menu with one lines the other items up after it.
+const MENU_ICONS = { shell: PROMPT, agent: SPARKLE, folder: FOLDER_ICON, worktree: WORKTREE_ICON };
+const menuItem = (act, label, data, key = '', cls = '', icon = '') => `<button type="button" role="menuitem"${cls ? ` class="${cls}"` : ''} data-act="${act}" ${attrs(data)}>${icon ? `<span class="mico ${icon}" aria-hidden="true">${MENU_ICONS[icon]}</span>` : ''}${esc(label)}${key ? `<kbd>${key}</kbd>` : ''}</button>`;
 
 // A project with sub-projects: fold or unfold everything inside it, whichever is left to do.
 function foldItems(p) {
@@ -2581,10 +2585,10 @@ function projectMenu(pid, x, y) {
   openMenu(x, y, `<div class="mhead">${esc(p.name)}</div>
     <div class="mlabel">Colour</div>${swatches(p.color, { pid: p.id })}
     <hr>${item('rename-project', 'Rename', { pid: p.id }, 'F2')}
-    ${item('new-project', 'New sub-project', { parent: p.id })}
-    ${item('new-shell', 'New shell here', { project: p.id })}
-    ${item('new-session', 'New session here…', { project: p.id })}
-    ${p.repo && p.branch ? item('new-worktree', 'New worktree…', { pid: p.id }) : ''}
+    ${item('new-project', 'New sub-project', { parent: p.id }, '', '', 'folder')}
+    ${item('new-shell', 'New shell here', { project: p.id }, '', '', 'shell')}
+    ${item('new-session', 'New session here…', { project: p.id }, '', '', 'agent')}
+    ${p.repo && p.branch ? item('new-worktree', 'New worktree…', { pid: p.id }, '', '', 'worktree') : ''}
     ${foldItems(p)}
     <hr>${item('project-settings', 'Settings…', { pid: p.id })}
     ${item('delete-project', 'Delete project…', { pid: p.id }, '', 'danger')}`);

@@ -1,6 +1,7 @@
 """What a session runs, shown before its name on the throwaway mute (tests/test-server, port 7710):
 >_ (a terminal) for a shell, a sparkle for an agent, in its state's colour, in the Explorer, a project page's
-Sessions card, the terminal's bar, the jump list and on a phone. A shell where Claude starts
+Sessions card, the terminal's bar, the jump list and on a phone; and before New shell and New
+session (and the folder before New sub-project, New project) in a project's menu and this computer's. A shell where Claude starts
 (SessionStart) shows the sparkle, and the terminal again once Claude ends (SessionEnd).
 Chromium by default, or the browser named second. Screenshots go to OUT.
 
@@ -114,6 +115,35 @@ try:
         page.goto(f"{BASE}/#/project/{pid}/{sh}")
         check("terminal bar: a shell's terminal", wait_kind(page, "#view .thead", "shell"))
         page.screenshot(path=f"{OUT}/kinds-terminal.png")
+
+        # New shell and New session in a project's menu, and in this computer's heading's.
+        def menu_rows():
+            page.wait_for_selector(".menu button[role=menuitem]")
+            return page.evaluate("""() => [...document.querySelectorAll('.menu button[role=menuitem]')].map(b => {
+              const r = document.createRange(), t = [...b.childNodes].find(n => n.nodeType === 3 && n.textContent.trim());
+              if (t) r.selectNodeContents(t);
+              return [t ? t.textContent.trim() : '', b.querySelector('.mico.shell svg rect') ? 'prompt' : b.querySelector('.mico.agent svg path') ? 'sparkle'
+                        : b.querySelector('.mico.worktree svg path.br') ? 'worktree' : b.querySelector('.mico.folder svg path') ? 'folder' : '',
+                      t ? Math.round(r.getBoundingClientRect().left) : -1];
+            })""")
+        page.locator(f'#side .trow.proj[data-pid="{pid}"]').click(button="right")
+        rows = menu_rows()
+        got = {r[0]: r for r in rows}
+        check("project menu: the terminal before New shell here", got.get("New shell here", [0, ""])[1] == "prompt", rows)
+        check("project menu: the sparkle before New session here…", got.get("New session here…", [0, ""])[1] == "sparkle", rows)
+        check("project menu: the folder before New sub-project", got.get("New sub-project", [0, ""])[1] == "folder", rows)
+        check("project menu: the other items have none", all(r[1] == "" for r in rows if not r[0].startswith("New ")), rows)
+        check("project menu: every item's text lines up", len({r[2] for r in rows}) == 1, rows)
+        page.screenshot(path=f"{OUT}/kinds-menu.png", clip={"x": 0, "y": 0, "width": 620, "height": 520})
+        page.keyboard.press("Escape")
+        if page.locator("#side .tsec.host").count():
+            page.locator("#side .tsec.host").first.click(button="right")
+        else:  # its heading shows only once there are other computers
+            page.evaluate("() => hostMenu('', 300, 200)")
+        rows = menu_rows()
+        check("this computer's menu: the terminal, the sparkle and the folder too",
+              [r[1] for r in rows if r[0].startswith(("New shell on", "New session on", "New project on"))] == ["prompt", "sparkle", "folder"], rows)
+        page.keyboard.press("Escape")
 
         # The jump list.
         page.goto(f"{BASE}/#/project/{pid}")
