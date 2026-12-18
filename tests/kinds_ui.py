@@ -53,6 +53,14 @@ def kind(page, sel):
     }""", sel)
 
 
+def wait_sel(page, sel, gone=False, timeout=6000):
+    try:
+        page.wait_for_selector(sel, state="detached" if gone else "attached", timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
 def wait_kind(page, sel, want, timeout=6000):
     try:
         page.wait_for_function("""([sel, want]) => document.querySelector(sel + ' .kico.' + want)""", arg=[sel, want], timeout=timeout)
@@ -94,6 +102,26 @@ try:
         k = kind(page, card_ag)
         check("Sessions card: a Claude shows the sparkle", k and k[:2] == ["agent", "sparkle"], k)
         page.screenshot(path=f"{OUT}/kinds-project.png")
+
+        # A finished turn not seen yet: a dot on the session's own icon, not on its project's
+        # folder (asked for on 2026-12-18), unless the project is folded.
+        proj_row = f'#side .trow.proj[data-pid="{pid}"]'
+        check("seen: no dot on the session", page.locator(f"{tree_ag} .kico .sdot").count() == 0)
+        call("POST", f"/api/hook/{ag}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+        call("POST", f"/api/hook/{ag}", {"hook_event_name": "Stop", "last_assistant_message": "Done.", "session_crons": [], "background_tasks": []})
+        check("a finished turn not seen: a dot on the session's icon in the Explorer", wait_sel(page, f"{tree_ag} .kico .sdot"))
+        check("…and on the Sessions card", page.locator(f"{card_ag} .kico .sdot").count() == 1)
+        check("…not on the shell", page.locator(f"{tree_sh} .kico .sdot").count() == 0)
+        check("…and none on its project's folder", page.locator(f"{proj_row} .pico .sdot").count() == 0)
+        check("the project still says it waits on you", call("GET", "/api/state") and next(p for p in call("GET", "/api/state")["projects"] if p["id"] == pid)["holder"] == "you")
+        page.screenshot(path=f"{OUT}/kinds-unseen.png", clip={"x": 0, "y": 0, "width": 700, "height": 420})
+        page.locator(f"{proj_row} .tw").click()
+        check("folded: the folder shows it, its sessions being hidden", wait_sel(page, f"{proj_row} .pico .sdot"))
+        page.locator(f"{proj_row} .tw").click()
+        page.wait_for_selector(tree_ag)
+        check("unfolded: not on the folder again", page.locator(f"{proj_row} .pico .sdot").count() == 0)
+        call("PATCH", f"/api/sessions/{ag}", {"seen": True})
+        check("Mark seen: the dot goes", wait_sel(page, f"{tree_ag} .kico .sdot", gone=True))
 
         # Claude starts in the shell, then ends: the symbol follows.
         call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionStart", "source": "startup"})

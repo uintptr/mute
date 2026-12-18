@@ -176,8 +176,10 @@ h1 .chip.pr { margin-left: 6px; }
 .dot.work { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 /* A session's symbol, where its dot was: >_ for a shell, a sparkle for an agent, in its state's colour. */
-.kico { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 13px; height: 14px; color: var(--park); }
+.kico { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 13px; height: 14px; color: var(--park); }
 .kico svg { display: block; }
+/* A finished turn not seen yet: a dot on the session's own icon, where the folder's was (2026-12-18). */
+.kico .sdot { position: absolute; right: -3px; bottom: -2px; width: 6px; height: 6px; box-shadow: 0 0 0 2px var(--panel); }
 .kico.needs { color: var(--needs); } .kico.work { color: var(--work); } .kico.wait { color: var(--wait); } .kico.done { color: var(--done); }
 .kico.work { animation: pulse 1.6s ease-in-out infinite; }
 .c-needs { color: var(--needs); } .c-work { color: var(--work); } .c-wait { color: var(--wait); } .c-done { color: var(--done); } .c-park { color: var(--park); }
@@ -532,6 +534,7 @@ dialog pre.code { max-height: 60vh; }
 #side .trow .kico { width: 17px; height: 18px; }
 #side .trow .kico.shell svg { width: 16px; height: 16px; }
 #side .trow .kico.agent svg { width: 14px; height: 14px; }
+#side .trow .kico .sdot { width: 7px; height: 7px; right: -2px; bottom: -1px; }
 #side .trow .age { font-size: 12.5px; margin-left: 8px; }
 #side .trow .badge { font-size: 12px; line-height: 18px; }
 #side .trow input.rename { height: 26px; }

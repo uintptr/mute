@@ -338,9 +338,13 @@ addEventListener('hashchange', () => {
 
 // ---------------------------------------------------------------- derived lists
 
+// A turn finished that nobody has looked at yet: typing into the session, answering it or Mark
+// seen ends that.
+const toReview = s => s.bucket === 'done' && !s.seen;
+
 function inbox() {
   const decisions = S.sessions.filter(s => s.bucket === 'needs').sort((a, b) => a.since - b.since);
-  const review = S.sessions.filter(s => s.bucket === 'done' && !s.seen).sort((a, b) => b.since - a.since);
+  const review = S.sessions.filter(toReview).sort((a, b) => b.since - a.since);
   return { decisions, review };
 }
 
@@ -738,15 +742,17 @@ function shownColor(p) {
 // or, with no colour, in its status colour.
 // A project's folder: blue (--folder), or the project's colour; filled while closed, an
 // outline once opened in the Explorer. A sub-project showing its parent's colour is filled
-// lighter. The dot in its corner says when someone is holding it up.
+// lighter. The dot in its corner says when someone is holding it up, only on a folded project in
+// the Explorer (asked for on 2026-12-18: on the session itself, not the folder): its sessions
+// say it otherwise, a finished turn not seen yet by a dot on its own icon (kindIcon).
 // A project whose folder is a git worktree (asked for on 2026-12-17): the folder with a branch in
 // it. Outlined, the branch is drawn; filled, it is cut out of the fill (#mute-wt-cut, in index.html).
 const WORKTREE_ICON = '<svg class="ico wt" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="fo" mask="url(#mute-wt-cut)" d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path class="br" d="M9 8.4v6M16.5 9.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M10.5 15.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M15 11.4a4.5 4.5 0 0 1-4.5 4.5"/></svg>';
 
-function folderIcon(p, open = false) {
+function folderIcon(p, open = false, folded = false) {
   const [, cls] = HOLDERS[p.holder] || HOLDERS.idle;
   const c = shownColor(p);
-  const busy = ['you', 'agent', 'external'].includes(p.holder);
+  const busy = folded && ['you', 'agent', 'external'].includes(p.holder);
   const kind = open ? 'open' : c && !c.own ? 'closed inherited' : 'closed';
   return `<span class="pico ${kind}${p.worktree_of ? ' wt' : ''}"${c ? ` style="--pc:${c.color}"` : ''}>${p.worktree_of ? WORKTREE_ICON : FOLDER_ICON}${busy ? `<span class="sdot dot ${cls}"></span>` : ''}</span>`;
 }
@@ -778,7 +784,7 @@ function projectRow(p, depth) {
   const [holder] = HOLDERS[p.holder] || HOLDERS.idle;
   const needs = subtreeNeeds(p.id);
   const sel = route.name === 'project' && route.id === p.id && !(route.sub && sess(route.sub));
-  const icon = folderIcon(p, open);
+  const icon = folderIcon(p, open, has && !open);
   const own = ownColor(p);
   const edit = editing('project', p.id);
   const row = `<div class="trow proj${sel ? ' sel' : ''}${own ? ' colored' : ''}" style="--d:${depth}${own ? `;--pc:${own}` : ''}" draggable="${!edit}" data-drag="project" data-pid="${p.id}" data-key="tp-${p.id}${edit ? '-edit' : ''}">
@@ -797,7 +803,8 @@ const PROMPT = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stro
 const SPARKLE_D = 'M6 0C6.6 3.6 8.4 5.4 12 6C8.4 6.6 6.6 8.4 6 12C5.4 8.4 3.6 6.6 0 6C3.6 5.4 5.4 3.6 6 0Z';  // the favicon's too
 const SPARKLE = `<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="${SPARKLE_D}" fill="currentColor"/></svg>`;
 function kindIcon(s) {
-  return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}">${s.agent ? SPARKLE : PROMPT}</span>`;
+  const unseen = toReview(s);
+  return `<span class="kico ${s.agent ? 'agent' : 'shell'} ${BUCKET_CLS[s.bucket]}" role="img" aria-label="${esc(s.agent || 'shell')}${unseen ? ', finished, not seen yet' : ''}">${s.agent ? SPARKLE : PROMPT}${unseen ? '<span class="sdot dot needs"></span>' : ''}</span>`;
 }
 
 function sessionLeaf(s, depth) {
