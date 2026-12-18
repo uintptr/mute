@@ -72,6 +72,7 @@ def wait_kind(page, sel, want, timeout=6000):
 pid = call("POST", "/api/projects", {"name": "Kinds"})["id"]
 sh = call("POST", "/api/sessions", {"project": pid, "name": "k-shell", "cwd": "/tmp"})["id"]
 ag = call("POST", "/api/sessions", {"project": pid, "name": "k-claude", "cwd": "/tmp"})["id"]
+extra, made = [], []  # sessions and sub-projects made later, closed at the end
 call("POST", f"/api/hook/{ag}", {"hook_event_name": "SessionStart", "source": "startup"})
 # Something in the foreground, as Claude would be: the shell there for 6 s means Claude is gone.
 call("POST", f"/api/sessions/{ag}/send", {"text": "sleep 600"})
@@ -171,6 +172,73 @@ try:
         page.goto(f"{BASE}/#/project/{pid}")
         page.wait_for_selector(card_sh)
 
+        # Folded, a folder stands for everything inside it, at any depth (asked for on
+        # 2026-12-18): Kinds › Mid › Leaf, the unseen turn in Leaf, a working one in Mid.
+        mid = call("POST", "/api/projects", {"name": "Kinds mid", "parent": pid})["id"]
+        leaf = call("POST", "/api/projects", {"name": "Kinds leaf", "parent": mid})["id"]
+        made.extend([leaf, mid])
+        deep = call("POST", "/api/sessions", {"project": leaf, "name": "k-deep", "cwd": "/tmp"})["id"]
+        busy = call("POST", "/api/sessions", {"project": mid, "name": "k-busy", "cwd": "/tmp"})["id"]
+        extra.extend([deep, busy])
+        for x in (deep, busy):
+            call("POST", f"/api/hook/{x}", {"hook_event_name": "SessionStart", "source": "startup"})
+            call("POST", f"/api/sessions/{x}/send", {"text": "sleep 600"})
+        call("POST", f"/api/hook/{deep}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+        call("POST", f"/api/hook/{deep}", {"hook_event_name": "Stop", "last_assistant_message": "Done.", "session_crons": [], "background_tasks": []})
+        row = {k: f'#side .trow.proj[data-pid="{v}"]' for k, v in (("top", pid), ("mid", mid), ("leaf", leaf))}
+
+        def dots():
+            return {k: page.evaluate("""sel => { const d = document.querySelector(sel + ' .pico .sdot');
+                      return !document.querySelector(sel) ? 'hidden' : d ? (d.classList.contains('needs') ? 'amber' : d.classList.contains('work') ? 'blue' : 'other') : '' }""", sel)
+                    for k, sel in row.items()}
+
+        def wait_dots(want):
+            for _ in range(60):
+                got = dots()
+                if got == want:
+                    return True, got
+                page.wait_for_timeout(100)
+            return False, got
+
+        def fold(k):
+            page.locator(f"{row[k]} .tw").click()
+
+        check("nested, all open: the dot on the session in Leaf", wait_sel(page, f'#side .trow.sess[data-sid="{deep}"] .kico .sdot'))
+        ok, got = wait_dots({"top": "", "mid": "", "leaf": ""})
+        check("…and on no folder", ok, got)
+        fold("leaf")
+        ok, got = wait_dots({"top": "", "mid": "", "leaf": "amber"})
+        check("Leaf folded: its folder shows the unseen turn", ok, got)
+        fold("top")
+        ok, got = wait_dots({"top": "amber", "mid": "hidden", "leaf": "hidden"})
+        check("Kinds folded: the dot two levels down reaches it", ok, got)
+        page.screenshot(path=f"{OUT}/kinds-folded.png", clip={"x": 0, "y": 0, "width": 700, "height": 420})
+        fold("top")
+        ok, got = wait_dots({"top": "", "mid": "", "leaf": "amber"})
+        check("Kinds unfolded: back on Leaf, still folded", ok, got)
+        fold("mid")
+        ok, got = wait_dots({"top": "", "mid": "amber", "leaf": "hidden"})
+        check("Mid folded: amber", ok, got)
+        call("POST", f"/api/hook/{busy}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+        ok, got = wait_dots({"top": "", "mid": "amber", "leaf": "hidden"})
+        check("…still amber with a session in it working", ok, got)
+        call("PATCH", f"/api/sessions/{deep}", {"seen": True})
+        ok, got = wait_dots({"top": "", "mid": "blue", "leaf": "hidden"})
+        check("the turn seen: Mid shows the one working", ok, got)
+        fold("top")
+        ok, got = wait_dots({"top": "blue", "mid": "hidden", "leaf": "hidden"})
+        check("…and so does Kinds, folded", ok, got)
+        call("POST", f"/api/hook/{busy}", {"hook_event_name": "Stop", "last_assistant_message": "Done.", "session_crons": [], "background_tasks": []})
+        ok, got = wait_dots({"top": "amber", "mid": "hidden", "leaf": "hidden"})
+        check("its turn over, unseen: Kinds amber", ok, got)
+        call("PATCH", f"/api/sessions/{busy}", {"seen": True})
+        ok, got = wait_dots({"top": "", "mid": "hidden", "leaf": "hidden"})
+        check("all seen: no dot", ok, got)
+        for k in ("top", "mid", "leaf"):  # unfolded again, as the rest of the test expects
+            if page.locator(f'{row[k]} .tw[aria-expanded="false"]').count():
+                fold(k)
+                page.wait_for_selector(f'{row[k]} .tw[aria-expanded="true"]')
+
         # Claude starts in the shell, then ends: the symbol follows.
         call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionStart", "source": "startup"})
         check("Claude started in the shell: the Explorer shows the sparkle", wait_kind(page, tree_sh, "agent"))
@@ -245,9 +313,10 @@ try:
         phone.screenshot(path=f"{OUT}/kinds-phone.png")
         browser.close()
 finally:
-    for s in (sh, ag):
+    for s in (sh, ag, *extra):
         call("DELETE", f"/api/sessions/{s}")
-    call("DELETE", f"/api/projects/{pid}")
+    for x in (*made, pid):
+        call("DELETE", f"/api/projects/{x}")
 
 print("ALL OK" if not fails else f"{len(fails)} FAILED: {fails}")
 sys.exit(1 if fails else 0)

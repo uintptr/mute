@@ -778,17 +778,31 @@ function shownColor(p) {
 // outline once opened in the Explorer. A sub-project showing its parent's colour is filled
 // lighter. The dot in its corner says when someone is holding it up, only on a folded project in
 // the Explorer (asked for on 2026-12-18: on the session itself, not the folder): its sessions
-// say it otherwise, a finished turn not seen yet by a dot on its own icon (kindIcon).
+// say it otherwise, a finished turn not seen yet by a dot on its own icon (kindIcon). Folded, it
+// stands for everything inside (foldedHolder).
 // A project whose folder is a git worktree (asked for on 2026-12-17): the folder with a branch in
 // it. Outlined, the branch is drawn; filled, it is cut out of the fill (#mute-wt-cut, in index.html).
 const WORKTREE_ICON = '<svg class="ico wt" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="fo" mask="url(#mute-wt-cut)" d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path class="br" d="M9 8.4v6M16.5 9.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M10.5 15.9a1.5 1.5 0 1 1-3 0a1.5 1.5 0 1 1 3 0M15 11.4a4.5 4.5 0 0 1-4.5 4.5"/></svg>';
 
-function folderIcon(p, open = false, folded = false) {
-  const [, cls] = HOLDERS[p.holder] || HOLDERS.idle;
+// `dot`: the holder its corner shows (foldedHolder), or none.
+function folderIcon(p, open = false, dot = '') {
   const c = shownColor(p);
-  const busy = folded && ['you', 'agent', 'external'].includes(p.holder);
   const kind = open ? 'open' : c && !c.own ? 'closed inherited' : 'closed';
-  return `<span class="pico ${kind}${p.worktree_of ? ' wt' : ''}"${c ? ` style="--pc:${c.color}"` : ''}>${p.worktree_of ? WORKTREE_ICON : FOLDER_ICON}${busy ? `<span class="sdot dot ${cls}"></span>` : ''}</span>`;
+  return `<span class="pico ${kind}${p.worktree_of ? ' wt' : ''}"${c ? ` style="--pc:${c.color}"` : ''}>${p.worktree_of ? WORKTREE_ICON : FOLDER_ICON}${dot ? `<span class="sdot dot ${HOLDERS[dot][1]}"></span>` : ''}</span>`;
+}
+
+// A folded project's dot says what its hidden sessions would, at any depth (asked for on
+// 2026-12-18: "propagate to the upper directory, all the way up, when the directory is
+// collapsed"), so the topmost folded folder shows it. Amber first, for a session in there that
+// needs you or finished unseen (the dot on its own icon), even beside one working; then working;
+// then waiting on others (a session pinned waiting, or a project's PR: its CI, its review).
+function foldedHolder(pid) {
+  const ps = [proj(pid), ...descendants(pid)].filter(Boolean);
+  const ss = ps.flatMap(p => p.sessions.map(sess).filter(Boolean));
+  if (ss.some(s => s.bucket === 'needs' || toReview(s))) return 'you';
+  if (ss.some(s => s.bucket === 'working')) return 'agent';
+  if (ss.some(s => s.bucket === 'waiting') || ps.some(p => p.holder === 'external')) return 'external';
+  return '';
 }
 
 // Colour choices: radio swatches for a form, or buttons that set it at once (the menus: a
@@ -818,7 +832,7 @@ function projectRow(p, depth) {
   const [holder] = HOLDERS[p.holder] || HOLDERS.idle;
   const needs = subtreeNeeds(p.id);
   const sel = route.name === 'project' && route.id === p.id && !(route.sub && sess(route.sub));
-  const icon = folderIcon(p, open, has && !open);
+  const icon = folderIcon(p, open, has && !open ? foldedHolder(p.id) : '');
   const own = ownColor(p);
   const edit = editing('project', p.id);
   const row = `<div class="trow proj${sel ? ' sel' : ''}${own ? ' colored' : ''}" style="--d:${depth}${own ? `;--pc:${own}` : ''}" draggable="${!edit}" data-drag="project" data-pid="${p.id}" data-key="tp-${p.id}${edit ? '-edit' : ''}">
