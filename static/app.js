@@ -328,6 +328,7 @@ addEventListener('hashchange', () => {
   route = parseRoute();
   if (was.name !== route.name) sidePeek = false;
   noteWork();
+  markSeen(hrefSid(location.hash));  // opened from a link, a key or the jump list
   routeSide();
   closeNotes();
   render();
@@ -338,9 +339,42 @@ addEventListener('hashchange', () => {
 
 // ---------------------------------------------------------------- derived lists
 
-// A turn finished that nobody has looked at yet: typing into the session, answering it or Mark
-// seen ends that.
+// A turn finished that nobody has looked at yet: opening the session, a click in its terminal,
+// typing into it, answering it or Mark seen ends that.
 const toReview = s => s.bucket === 'done' && !s.seen;
+
+// A finished turn is seen once its session is opened or its terminal clicked, as an email is read
+// once opened (asked for on 2026-12-18; before, only typing, an answer or Mark seen did). Not when
+// the page loads on it, nor from the Inbox's list (its items are #/inbox/<id>, and would leave the
+// list under the pointer). The dot goes at once; `seenWant` holds that turn (its `since`) seen until
+// a snapshot agrees, so one sent before the server had it can't bring the dot back. Another turn
+// (another `since`) is not held: the server sends changes 150 ms apart, and one that finished
+// meanwhile came in the same snapshot, unseen, and stayed hidden.
+const seenWant = new Map();  // session id -> { since, until }
+function markSeen(sid) {
+  const s = sid && sess(sid);
+  if (!s || !toReview(s)) return;
+  s.seen = true;
+  seenWant.set(sid, { since: s.since, until: Date.now() + 10000 });
+  setTimeout(render);  // not in the click itself: its link may be redrawn before it is followed
+  act(api('PATCH', `/api/sessions/${sid}`, { seen: true }));
+}
+function adoptSeen() {
+  for (const [sid, w] of seenWant) {
+    const s = sess(sid);
+    if (!s || s.seen || s.since !== w.since || Date.now() > w.until) seenWant.delete(sid); else s.seen = true;
+  }
+}
+// The session whose terminal a link shows: #/t/<id>, #/project/<p>/<id>.
+function hrefSid(href) {
+  const [name, id = '', sub = ''] = href.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  return name === 't' ? id : name === 'project' ? sub : '';
+}
+// A link to the session already on screen changes no hash: the click says it.
+document.addEventListener('click', e => {
+  const href = e.target.closest?.('a[href^="#/"]')?.getAttribute('href');
+  if (href && e.button === 0) markSeen(hrefSid(href));
+}, true);
 
 function inbox() {
   const decisions = S.sessions.filter(s => s.bucket === 'needs').sort((a, b) => a.since - b.since);
@@ -1452,6 +1486,7 @@ function openTerm(t) {
     if (e.button !== 0) return;
     document.addEventListener('mouseup', () => { if (t.term?.hasSelection()) copyText(t, t.term.getSelection()); }, { once: true });
   }, true);
+  t.pane.addEventListener('pointerdown', () => markSeen(t.sid), true);  // a click in it: its turn is seen
   touchScroll(t);
   connectTerm(t);
 }
@@ -2915,6 +2950,7 @@ function connectEvents() {
     skew = msg.now - Date.now() / 1000;
     loaded = true;
     adoptFull();
+    adoptSeen();
     loadPlugins();
     render();
   };

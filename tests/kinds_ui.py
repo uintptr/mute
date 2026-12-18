@@ -73,7 +73,9 @@ pid = call("POST", "/api/projects", {"name": "Kinds"})["id"]
 sh = call("POST", "/api/sessions", {"project": pid, "name": "k-shell", "cwd": "/tmp"})["id"]
 ag = call("POST", "/api/sessions", {"project": pid, "name": "k-claude", "cwd": "/tmp"})["id"]
 call("POST", f"/api/hook/{ag}", {"hook_event_name": "SessionStart", "source": "startup"})
-state = {s["id"]: s for s in call("GET", "/api/state")["sessions"]}
+# Something in the foreground, as Claude would be: the shell there for 6 s means Claude is gone.
+call("POST", f"/api/sessions/{ag}/send", {"text": "sleep 600"})
+state ={s["id"]: s for s in call("GET", "/api/state")["sessions"]}
 check("the API: a shell has no agent, a Claude's is claude", state[sh]["agent"] == "" and state[ag]["agent"] == "claude",
       (state[sh]["agent"], state[ag]["agent"]))
 
@@ -122,6 +124,52 @@ try:
         check("unfolded: not on the folder again", page.locator(f"{proj_row} .pico .sdot").count() == 0)
         call("PATCH", f"/api/sessions/{ag}", {"seen": True})
         check("Mark seen: the dot goes", wait_sel(page, f"{tree_ag} .kico .sdot", gone=True))
+
+        # Opened or clicked, as an email is read (asked for on 2026-12-18): a click on the session,
+        # in its open terminal, or Open terminal from the Inbox ends it; the page loading on it and
+        # a click in the Inbox's list don't.
+        def finish():
+            call("POST", f"/api/hook/{ag}", {"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+            call("POST", f"/api/hook/{ag}", {"hook_event_name": "Stop", "last_assistant_message": "Done.", "session_crons": [], "background_tasks": []})
+            return wait_sel(page, f"{tree_ag} .kico .sdot")
+
+        def seen_there():
+            return next(s for s in call("GET", "/api/state")["sessions"] if s["id"] == ag)["seen"]
+
+        def wait_seen():
+            for _ in range(50):
+                if seen_there():
+                    return True
+                page.wait_for_timeout(100)
+            return False
+
+        check("finished again: the dot", finish())
+        page.locator(f"{tree_ag} a.tl").click()
+        check("a click on the session in the Explorer: the dot goes", wait_sel(page, f"{tree_ag} .kico .sdot", gone=True))
+        check("…and the server has it seen", wait_seen())
+        page.wait_for_selector("#view .tpane .xterm")
+        check("finished with its terminal open: the dot", finish())
+        check("…on the terminal's bar too", wait_sel(page, "#view .thead .kico .sdot"))
+        page.reload()
+        page.wait_for_selector("#view .tpane .xterm")
+        page.wait_for_timeout(1500)
+        check("the page loading on it: still not seen", not seen_there() and page.locator("#view .thead .kico .sdot").count() == 1)
+        page.locator("#view .tpane .xterm-screen").click()
+        check("a click in the terminal: the dot goes", wait_sel(page, f"{tree_ag} .kico .sdot", gone=True))
+        check("…and the server has it seen", wait_seen())
+        check("finished again, its terminal open: the dot", finish())
+        page.locator(f"{tree_ag} a.tl").click()  # the page already shows it: no hash change
+        check("a click on the session already open: the dot goes", wait_sel(page, f"{tree_ag} .kico .sdot", gone=True) and wait_seen())
+        check("finished again: the dot", finish())
+        page.goto(f"{BASE}/#/inbox")
+        page.locator(f'a.item[href="#/inbox/{ag}"]').click()
+        page.wait_for_selector(f'.detail a[href="#/t/{ag}"]')
+        page.wait_for_timeout(1500)
+        check("a click in the Inbox's list: still to review", not seen_there() and page.locator(f'a.item[href="#/inbox/{ag}"]').count() == 1)
+        page.locator(f'.detail a[href="#/t/{ag}"]').click()
+        check("Open terminal from the Inbox: seen", wait_seen() and wait_sel(page, "#view .thead .kico .sdot", gone=True))
+        page.goto(f"{BASE}/#/project/{pid}")
+        page.wait_for_selector(card_sh)
 
         # Claude starts in the shell, then ends: the symbol follows.
         call("POST", f"/api/hook/{sh}", {"hook_event_name": "SessionStart", "source": "startup"})
