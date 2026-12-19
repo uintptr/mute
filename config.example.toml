@@ -14,7 +14,8 @@ waiting_after_minutes = 10
 # ntfy topics whose messages also show in the bell (with their click link).
 # Messages mute pushed itself (tagged "mute") are left out.
 subscribe = ["https://ntfy.example.org/my_topic"]
-# Push a bell notification still unread after this many minutes (0 = never),
+# Push a bell notification still unread after this many minutes (0 = never; the bell's
+# "Push to my phone" switch turns pushes off and on without a restart),
 # with this command: it is called as  <push_cmd> [push_topic] <message> -t <title> --tags mute [-c <link>]
 push_after_minutes = 5
 push_cmd = "ntfy_send"

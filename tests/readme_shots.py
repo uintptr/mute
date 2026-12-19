@@ -6,7 +6,7 @@ It starts a mute of its own on port 7718, never the real one or the test server,
 home folder in a fresh /tmp/mute-readme.XXXXXX: git repos there (`~/ledger`, a worktree of it,
 `~/ledger-docs`, `~/ledger-ios`), a neutral shell prompt, and a `gh` that answers only for the
 made-up repos `acme/ledger` and `acme/ledger-docs` (canned pull requests and runs; nothing
-reaches GitHub). No ntfy, no plugins, no other computers. Nothing of the real home folder shows.
+reaches GitHub). No ntfy (pushes go to `true`), no plugins, no other computers. Nothing of the real home folder shows.
 
 The agents are `demo-agent`, written into that home folder: it prints a made-up Claude
 conversation, reports through mute's real hooks (`bin/mute-hook`), and waits for the answer
@@ -274,7 +274,8 @@ def make_world():
               [("lint", "pass"), ("unit", "pass"), ("migrations", "pass"), ("integration", "pass"), ("e2e", "pending")])
     canned_pr("acme/ledger-docs", "webhook-retries", 85, "Webhook retries and dead letters", [("build", "pass"), ("links", "pass")],
               review="CHANGES_REQUESTED")
-    (TMP / "config.toml").write_text(f'[projects]\ndefault_folder = "{HOME}"\n[ntfy]\npush_cmd = ""\n')
+    # push_cmd `true`: the bell's "Push to my phone" switch shows on, and nothing is sent anywhere.
+    (TMP / "config.toml").write_text(f'[projects]\ndefault_folder = "{HOME}"\n[ntfy]\npush_cmd = "true"\n')
 
 
 # --- talking to it -------------------------------------------------------------------------

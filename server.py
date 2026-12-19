@@ -60,7 +60,8 @@ GH = shutil.which("gh")
 # launchd sets no $SHELL, so fall back to the login shell from the user database.
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
 HOST = socket.gethostname().split(".")[0]  # the real one: also what the Host header may name (allowed_host)
-# What the page set for this mute, in <state>/settings.json: "name", what the page calls this
+# What the page set for this mute, in <state>/settings.json: "push" and "push_since", whether
+# the bell pushes to the phone (see push_on); "name", what the page calls this
 # computer instead of its hostname (asked for on 2026-12-17). See my_name and api_here.
 SETTINGS: dict[str, Any] = {}
 
@@ -312,6 +313,7 @@ def snapshot() -> dict[str, Any]:
         "home": os.path.expanduser("~"),  # the page shows folders in it without "~/"
         "plugins": [p.view() for p in PLUGINS.values()],
         "unread": sum(1 for n in NOTES if not n["read"]),
+        "push": push_view(),
         "hosts": [r.view() for r in HOSTS.values()],
     }
     if not REMOTE:
@@ -1397,18 +1399,45 @@ def hhmm(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+# Pushing to the phone turns off with a switch in the bell (asked for on 2026-12-19, rather than
+# the config and a restart): SETTINGS["push"] is False while off. Turned back on, SETTINGS
+# ["push_since"] is when: notes posted before then are never pushed, so what piled up meanwhile
+# doesn't all reach the phone at once. Notes still collect in the bell either way.
+def push_after() -> float:
+    try:
+        return float(CONFIG["ntfy"].get("push_after_minutes") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def push_on() -> bool:
+    return SETTINGS.get("push") is not False
+
+
+def push_view() -> dict[str, Any]:
+    """What the bell's switch shows: `on` as set from the page, and `why` the config rules
+    pushes out whatever it says."""
+    name = str(CONFIG["ntfy"].get("push_cmd") or "")
+    why = ("push_after_minutes = 0 in the config" if push_after() <= 0 else
+           "no push_cmd in the config" if not name else
+           f"{name} not found" if not shutil.which(name) else "")
+    return {"on": push_on(), "why": why, "after": push_after(),
+            "quiet": f"{hhmm(QUIET[0])}–{hhmm(QUIET[1])}" if QUIET else ""}
+
+
 async def push_loop() -> None:
     """Send notes nobody has read to ntfy, so they reach the phone when the page isn't open."""
     while True:
         await asyncio.sleep(20)
         cfg = CONFIG["ntfy"]
-        after = float(cfg.get("push_after_minutes") or 0)
+        after = push_after()
         cmd = shutil.which(str(cfg.get("push_cmd") or ""))
-        if after <= 0 or not cmd:
+        if after <= 0 or not cmd or not push_on():
             continue
+        since = float(SETTINGS.get("push_since") or 0)
         quiet = is_quiet()
         for note in list(NOTES):
-            if note["read"] or not note["push"] or note["pushed"] or now() - note["t"] < after * 60:
+            if note["read"] or not note["push"] or note["pushed"] or note["t"] < since or now() - note["t"] < after * 60:
                 continue
             if quiet:
                 if not note.get("held"):
@@ -4258,8 +4287,21 @@ async def api_notify(request: web.Request) -> web.Response:
 
 
 async def api_notes_update(request: web.Request) -> web.Response:
-    """{"read": true, "ids": [...] or "all"}; {"clear": true} drops the read ones."""
+    """{"read": true, "ids": [...] or "all"}; {"clear": true} drops the read ones; {"push": false}
+    stops pushing unread notes to the phone, true starts again (from now on: see push_on)."""
     body = await body_json(request)
+    if "push" in body:
+        if not isinstance(body["push"], bool):
+            raise web.HTTPBadRequest(text="push must be true or false")
+        if body["push"] != push_on():
+            if body["push"]:
+                SETTINGS.pop("push", None)
+                SETTINGS["push_since"] = now()
+            else:
+                SETTINGS["push"] = False
+            write_json(STATE / "settings.json", SETTINGS)
+            log.info("notes: pushing to the phone turned %s by %s, %s", "on" if body["push"] else "off",
+                     client(request), browser(request))
     ids = body.get("ids")
     hit = []
     if "read" in body:
@@ -4278,7 +4320,7 @@ async def api_notes_update(request: web.Request) -> web.Response:
     if body.get("clear"):
         log.info("notes: %d read ones cleared by %s", dropped, client(request))
     Bus.changed()
-    return web.json_response({"unread": unread})
+    return web.json_response({"unread": unread, "push": push_view()})
 
 
 async def api_hook(request: web.Request) -> web.Response:
@@ -4618,6 +4660,8 @@ async def on_startup(app: web.Application) -> None:
              len(NOTES), sum(1 for n in NOTES if not n["read"]))
     if QUIET:
         log.info("quiet hours: no push to ntfy from %s to %s (%s)", hhmm(QUIET[0]), hhmm(QUIET[1]), time.strftime("%Z"))
+    if not push_on():
+        log.info("notes: pushing to the phone is off (the bell's switch)")
     app["tasks"] = [asyncio.create_task(t()) for t in (scan_loop, waiting_loop, push_loop, gh_loop)]
     if dead:
         app["tasks"].append(asyncio.create_task(restore_sessions(dead)))

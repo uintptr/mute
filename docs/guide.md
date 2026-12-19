@@ -279,9 +279,11 @@ The bell collects:
 - notes from mute itself ("X is waiting on you", CI and review changes);
 - messages from the ntfy topics you subscribe to.
 
-![The bell open: a note from mute (CI passed on a pull request) and one from an agent (a docs preview is up), each with its link](bell.png)
+![The bell open: the Push to my phone switch, on; a note from mute (CI passed on a pull request) and one from an agent (a docs preview is up), each with its link](bell.png)
 
 A note still unread after a few minutes is pushed to your phone through `ntfy_send`. Mute tags these pushes so it does not read them back.
+
+**Turning pushes off.** "Push to my phone", at the top of the bell's panel, turns them off and on. While it is off, the bell in the top bar is crossed out, nothing goes to your phone, and notes still collect in the bell. Turned back on, only notes that arrive after that are pushed, not the ones that piled up meanwhile. mute keeps the setting (`state/settings.json`), so every browser sees the same, and it lasts through a restart. When the config rules pushes out (`push_after_minutes = 0`, or no `push_cmd`), the switch says so and can't be turned on.
 
 **Quiet hours.** Nothing is pushed from 17:00 to 08:00, in the computer's own time; notes still reach the bell. One that comes due meanwhile is pushed when quiet hours end, if you haven't read it by then. To change them, or to have none, set them in the config's `[ntfy]` table:
 

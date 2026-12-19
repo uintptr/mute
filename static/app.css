@@ -415,6 +415,10 @@ dialog pre.code { max-height: 60vh; }
 /* ---------- notifications */
 .bell { position: relative; padding: 7px 10px; }
 .bell .badge { position: absolute; top: 1px; right: -2px; font-size: 11px; line-height: 16px; padding: 0 5px; }
+.bell .b-off, .bell.off .b-on { display: none; }  /* off: pushing to the phone turned off in the bell */
+.bell.off .b-off { display: inline; }
+.notes .npush { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.notes .npush .switch input { width: 16px; height: 16px; }
 .notes { position: fixed; top: calc(var(--top) + 6px); right: 12px; width: min(440px, calc(100vw - 24px)); max-height: calc(100vh - var(--top) - 24px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .55); z-index: 8; }
 .notes .nhead { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
 .notes ul { list-style: none; margin: 0; padding: 0; }

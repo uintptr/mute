@@ -469,6 +469,8 @@ function render() {
   const nb = $('#n-notes');
   nb.textContent = S.unread > 99 ? '99+' : S.unread;
   nb.hidden = !S.unread;
+  $('#bell').classList.toggle('off', pushOff());
+  $('#bell').title = pushOff() ? 'Notifications (not pushed to your phone)' : 'Notifications';
   for (const a of $$('#nav a')) {
     const on = a.dataset.nav === route.name || (a.dataset.nav === 'projects' && ['project', 't', 'sessions'].includes(route.name));
     a.classList.toggle('on', on);
@@ -1000,8 +1002,6 @@ async function finishRename(input, save) {
   render();
 }
 
-document.addEventListener('dblclick', e => {
-  const t = renameTarget(e.target);
 // A click on a project's name in the Explorer folds or unfolds it, so two clicks there came within
 // the system's double-click time (400–500 ms) and renamed it too often (asked for on 2026-12-18).
 // There a rename takes a quicker double-click: both presses within RENAME_QUICK_MS.
@@ -1015,10 +1015,12 @@ document.addEventListener('pointerdown', e => {
 const quickPair = pid => presses.length === 2 && presses[0][0] === pid && presses[1][0] === pid
   && presses[1][1] - presses[0][1] <= RENAME_QUICK_MS;
 
+document.addEventListener('dblclick', e => {
+  const t = renameTarget(e.target);
   if (!t || e.target.closest('.tw, input')) return;
+  if (t.kind === 'project' && t.where === 'side' && !quickPair(t.id)) return;  // two clicks: two folds
   e.preventDefault();
   startRename(t.kind, t.id, t.where);
-  if (t.kind === 'project' && t.where === 'side' && !quickPair(t.id)) return;  // two clicks: two folds
 });
 
 document.addEventListener('keydown', e => {
@@ -1691,8 +1693,26 @@ function noteHref(n) {
   return '';
 }
 
+// Pushing unread notes to the phone turns off here (asked for on 2026-12-19): the server keeps it
+// (`S.push.on`; PATCH /api/notifications {push}), and the bell is crossed out while it is off.
+// `why` is the config ruling pushes out (push_after_minutes = 0, no push_cmd): then the switch
+// can't be turned on, and the bell stays as it is.
+const pushOff = () => !!S.push && !S.push.on && !S.push.why;
+
+function pushSwitch() {
+  const p = S.push;
+  if (!p) return '';
+  const after = p.after < 1 ? `${Math.round(p.after * 60)} s` : `${+p.after.toFixed(1)} min`;
+  const note = p.why ? `off: ${p.why}` : p.on ? `after ${after} unread${p.quiet ? `, not ${p.quiet}` : ''}` : 'off: notes stay here';
+  const tip = p.why ? `Nothing is pushed to your phone: ${p.why}`
+    : p.on ? `Notes still unread after ${after} go to your phone through ntfy${p.quiet ? `, except from ${p.quiet.replace('–', ' to ')}` : ''}. Turn it off to keep them here.`
+    : 'Nothing goes to your phone. Turned back on, only notes that arrive after that are pushed, not the ones here now.';
+  return `<div class="npush" title="${esc(tip)}"><label class="switch"><input type="checkbox" data-change="push" ${p.on && !p.why ? 'checked' : ''} ${p.why ? 'disabled' : ''}>Push to my phone</label>
+    <span class="muted small">${esc(note)}</span></div>`;
+}
+
 function renderNotes() {
-  const src = { agent: ['Agent', 'c-work'], mute: ['mute', 'c-done'], ntfy: ['ntfy', 'c-wait'], api: ['Script', 'c-park'] };
+  const src ={ agent: ['Agent', 'c-work'], mute: ['mute', 'c-done'], ntfy: ['ntfy', 'c-wait'], api: ['Script', 'c-park'] };
   const items = S.notes.map(n => {
     const [label, cls] = src[n.source] || [n.source, 'c-park'];
     const ext = safeUrl(n.url);
@@ -1708,6 +1728,7 @@ function renderNotes() {
   }).join('');
   patch($('#notes'), `<div class="nhead"><b>Notifications</b><span class="muted small">${S.unread} unread</span><span class="spacer"></span>
       ${btn('notes-all-read', 'Mark all read', {}, 'small ghost')}${btn('notes-clear', 'Clear read', {}, 'small ghost')}</div>
+    ${pushSwitch()}
     <ul>${items || '<li class="empty">Nothing yet. Agents post here with <code>mute-notify</code>; CI and review changes and your ntfy topic land here too.</li>'}</ul>`);
 }
 
@@ -2499,6 +2520,13 @@ document.addEventListener('change', e => {
     closeMenu();
   }
   if (el.dataset.change === 'move') act(api('PATCH', `/api/sessions/${el.dataset.sid}`, { project: el.value }), 'Moved');
+  if (el.dataset.change === 'push') {
+    const on = el.checked;
+    S.push = { ...S.push, on };  // until the snapshot: a render meanwhile would flip it back
+    render();
+    act(api('PATCH', '/api/notifications', { push: on }), on ? 'Pushing unread notes to your phone' : 'Not pushing to your phone')
+      .then(r => { S.push = r?.push || { ...S.push, on: !on }; render(); });  // refused: as it was
+  }
   if (el.dataset.change === 'wake') act(api('PATCH', `/api/projects/${el.dataset.pid}`, { wake: el.checked }), el.checked ? 'Will wake the agent' : 'Will not wake the agent');
   if (el.dataset.change === 'send-target') {
     const form = el.closest('form');
