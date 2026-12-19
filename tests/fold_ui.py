@@ -142,6 +142,30 @@ try:
         prow("Lone").locator("input.rename").wait_for(timeout=3000)
         check("a double-click renames, and leaves it as it was (open)", pid["Lone"] not in stored(), stored())
         page.keyboard.press("Escape")
+        # Two clicks inside the system's double-click time but slower than a quick double-click
+        # (asked for on 2026-12-18): two folds, no rename.
+        prow("Lone").locator("input.rename").wait_for(state="detached", timeout=3000)
+        page.evaluate("window.dbls = 0; document.addEventListener('dblclick', () => window.dbls++, true)")
+        box = name("Lone").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.up()
+        page.wait_for_timeout(350)
+        page.mouse.down(click_count=2)  # as the system says it, within its double-click time
+        page.mouse.up(click_count=2)
+        page.wait_for_timeout(300)
+        dbls = page.evaluate("window.dbls")
+        check("two clicks 350 ms apart, a double-click for the system: no rename, folded and unfolded",
+              dbls == 1 and prow("Lone").locator("input.rename").count() == 0 and pid["Lone"] not in stored()
+              and srow("Lone").count() == 1, (dbls, stored()))
+        page.mouse.down()
+        page.mouse.up()
+        page.wait_for_timeout(120)
+        page.mouse.down(click_count=2)
+        page.mouse.up(click_count=2)
+        check("120 ms apart: a rename", prow("Lone").locator("input.rename").count() == 1 and pid["Lone"] not in stored(), stored())
+        page.keyboard.press("Escape")
         empty = call("POST", "/api/projects", {"name": "Fold Empty"})["id"]
         pid["Empty"] = empty
         prow("Empty").wait_for()

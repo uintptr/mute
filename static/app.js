@@ -1002,9 +1002,23 @@ async function finishRename(input, save) {
 
 document.addEventListener('dblclick', e => {
   const t = renameTarget(e.target);
+// A click on a project's name in the Explorer folds or unfolds it, so two clicks there came within
+// the system's double-click time (400–500 ms) and renamed it too often (asked for on 2026-12-18).
+// There a rename takes a quicker double-click: both presses within RENAME_QUICK_MS.
+const RENAME_QUICK_MS = 250;
+const presses = [];  // the last two presses: [project id or '', time]
+document.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  presses.push([e.target.closest?.('#side .trow.proj')?.dataset.pid || '', e.timeStamp]);
+  if (presses.length > 2) presses.shift();
+}, true);
+const quickPair = pid => presses.length === 2 && presses[0][0] === pid && presses[1][0] === pid
+  && presses[1][1] - presses[0][1] <= RENAME_QUICK_MS;
+
   if (!t || e.target.closest('.tw, input')) return;
   e.preventDefault();
   startRename(t.kind, t.id, t.where);
+  if (t.kind === 'project' && t.where === 'side' && !quickPair(t.id)) return;  // two clicks: two folds
 });
 
 document.addEventListener('keydown', e => {
