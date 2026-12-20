@@ -18,9 +18,9 @@ The Owner column says whose each VM is, the first of:
 
 The audit log is not asked for a VM with the label: Terraform creates its VMs with a service account (`sensor-test-runner`), which is what the log names. It is asked through `gcloud logging read`, with the plugin's account or credentials, once per VM, on a thread of its own: a search that finds nothing reads all 400 days, about 20 s. A failure is asked again 10 minutes later, and the VM's details say why (reading the audit log needs `roles/logging.viewer` on the project).
 
-Click a column's heading to sort the VMs of each group by it: names and versions A to Z, numbers biggest first. Click again to reverse; a third click goes back to vmtop's order. Drag a heading's right edge to make its column wider or narrower (what no longer fits is cut short); double-click the edge to let the column fit its contents again. The sort and the widths are kept in the browser.
+Click a column's heading to sort the VMs of each group by it: names and versions A to Z, numbers biggest first. Click again to reverse; a third click goes back to vmtop's order. Drag a heading's right edge to make its column wider or narrower (what no longer fits is cut short); double-click the edge to let the column fit its contents again. mute's server keeps the sort and the widths, so every browser shows the same.
 
-Drag the bottom edge of any row to make every row taller or shorter. The graphs grow with the rows, and get their time axis once there is room. The height is kept in the browser; double-click the edge to go back to the default.
+Drag the bottom edge of any row to make every row taller or shorter. The graphs grow with the rows, and get their time axis once there is room. mute's server keeps the height; double-click the edge to go back to the default.
 
 It adds:
 - a button with a server icon to the activity bar, under the Explorer. The button opens the table, which takes the whole width: the side panel steps aside. Another activity button (or Alt ⇧ F) brings that side panel back next to the table, and the VMs button takes it away again;

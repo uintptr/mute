@@ -18,10 +18,28 @@ let loaded = false;
 let route = parseRoute();
 const logs = new Map();  // project id -> { at, entries, busy }
 
-// The side panel (wide screens): which view it shows, its width, whether it is hidden,
-// and the projects folded away in the explorer. Kept per browser.
-const store = (k, v) => { try { localStorage.setItem(`mute.${k}`, typeof v === 'string' ? v : JSON.stringify(v)); } catch { /* private mode */ } };
-const stored = (k, dflt) => { try { const v = localStorage.getItem(`mute.${k}`); return v === null ? dflt : v; } catch { return dflt; } };
+// Nothing goes in the browser's storage (localStorage, sessionStorage, IndexedDB, cookies): what
+// the page remembers is the server's, the same in every browser (asked for on 2026-12-19, after
+// clearing the browser's data lost the Explorer's folds). The side panel's view, width and hidden
+// state, and plugins' own, are the snapshot's `prefs` (PATCH /api/prefs {key: value, null to
+// forget}); folds, Full screen and the rest have routes of their own. `setPref` holds what it sets
+// in `prefWant` until a snapshot agrees (15 s at most), so one sent before can't undo it.
+const prefWant = new Map();  // key -> { value, until }
+function pref(k, dflt) {
+  const v = prefWant.has(k) ? prefWant.get(k).value : S.prefs?.[k];
+  return v ?? dflt;
+}
+function setPref(k, value) {
+  prefWant.set(k, { value, until: Date.now() + 15000 });
+  return act(api('PATCH', '/api/prefs', { [k]: value ?? null }));
+}
+function adoptPrefs() {
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  for (const [k, w] of prefWant) if (Date.now() > w.until || same(S.prefs?.[k], w.value)) prefWant.delete(k);
+  side = pref('side', 'explorer');
+  sideHidden = !!pref('sideHidden', false);
+  if (!document.body.classList.contains('resizing')) sideWidth = Number(pref('sideWidth', SIDE_W)) || SIDE_W;
+}
 
 // A session put in full screen by its button (#/t/<id>) opens full screen from every link, until
 // its Exit full screen (asked for on 2026-12-16); other sessions keep opening in their project.
@@ -31,40 +49,18 @@ const stored = (k, dflt) => { try { const v = localStorage.getItem(`mute.${k}`);
 // while it is full. What was asked is held in `fullWant` until a snapshot agrees, so one sent
 // before the server had it can't take the page back.
 const fullWant = new Map();  // session id -> { on, until }
-// What this browser kept before the server did (`mute.full`): handed over by `adoptFull`, and
-// still read for a session whose server does not know `full` yet (a mute there not restarted).
-let fullOld = (() => { try { const v = JSON.parse(stored('full', '[]')); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } })();
 function isFull(sid) {
   const w = fullWant.get(sid);
-  if (w) return w.on;
-  const s = sess(sid);
-  return s && 'full' in s ? !!s.full : fullOld.includes(sid);
+  return w ? w.on : !!sess(sid)?.full;
 }
 function setFull(sid, on) {
   if (!sid || isFull(sid) === on) return;
   fullWant.set(sid, { on, until: Date.now() + 15000 });
   act(api('PATCH', `/api/sessions/${sid}`, { full: on }));
 }
-// On each snapshot: what was asked and is now so (or long ago) is the server's again; what this
-// browser kept is sent to the server, and forgotten here once the server has it. A session gone
-// is forgotten too, unless it was on another computer not connected yet.
+// On each snapshot: what was asked and is now so (or long ago) is the server's again.
 function adoptFull() {
   for (const [sid, w] of fullWant) if (Date.now() > w.until || !!sess(sid)?.full === w.on) fullWant.delete(sid);
-  if (!fullOld.length) return;
-  const online = new Set((S.hosts || []).filter(h => h.state === 'online').map(h => h.name));
-  fullOld = fullOld.filter(sid => {
-    const s = sess(sid);
-    if (!s) return sid.includes('@') && !online.has(sid.split('@').pop());
-    if (!('full' in s)) return true;  // its mute does not keep it yet
-    if (s.full) return false;
-    if (!fullWant.has(sid)) {
-      fullWant.set(sid, { on: true, until: Date.now() + 15000 });
-      api('PATCH', `/api/sessions/${sid}`, { full: true }).catch(() => {});
-    }
-    return true;
-  });
-  if (fullOld.length) store('full', fullOld);
-  else try { localStorage.removeItem('mute.full'); } catch { /* private mode */ }
 }
 document.addEventListener('click', e => {
   const a = e.target.closest?.('a[data-full]');
@@ -74,15 +70,47 @@ document.addEventListener('click', e => {
 // #/sessions goes to the projects, which list every session: the phone's Sessions page (sessions
 // by state) went too, on 2026-12-16. The Inbox is a page of its own, its list beside the item.
 const SIDES = ['explorer'];
-// A plugin's side view is kept too: its script registers it once the page has started.
-let side = stored('side', 'explorer');
-let sideHidden = stored('sideHidden', '0') === '1';
+// The side panel (wide screens): which view it shows, whether it is hidden, its width; set from
+// the snapshot's `prefs` by `adoptPrefs`. A plugin's side view is kept too: its script registers
+// it once the page has started.
+let side = 'explorer';
+let sideHidden = false;
 const SIDE_W = 300;
-let sideWidth = Number(stored('sideWidth', SIDE_W)) || SIDE_W;
-const folded = new Set((() => { try { return JSON.parse(stored('folded', '[]')); } catch { return []; } })());
-// Each computer's group in the Explorer (once there are others) folds by its heading too
-// (asked for on 2026-12-16); '' is this computer.
-const foldedHosts = new Set((() => { try { return JSON.parse(stored('foldedHosts', '[]')); } catch { return []; } })());
+let sideWidth = SIDE_W;
+// The projects folded away in the Explorer, and each computer's group (once there are others),
+// folded by its heading (asked for on 2026-12-16); '' is this computer. The server keeps them
+// (asked for on 2026-12-19: kept in the browser, they went with its site data): the snapshot's
+// `folds`, changed through PATCH /api/folds by `setFolds`, which names only what it changes.
+// `foldWant` holds what was clicked until a snapshot agrees (15 s at most), so one sent before
+// the click can't undo it.
+const folded = new Set();
+const foldedHosts = new Set();
+const foldWant = new Map();  // 'p:<project id>' or 'h:<computer>' -> { fold, until }
+function setFolds(projects = {}, hosts = {}) {  // id -> true (fold) or false (unfold)
+  const until = Date.now() + 15000;
+  for (const [id, fold] of Object.entries(projects)) {
+    if (fold) folded.add(id); else folded.delete(id);
+    foldWant.set(`p:${id}`, { fold, until });
+  }
+  for (const [name, fold] of Object.entries(hosts)) {
+    if (fold) foldedHosts.add(name); else foldedHosts.delete(name);
+    foldWant.set(`h:${name}`, { fold, until });
+  }
+  act(api('PATCH', '/api/folds', { projects, hosts }));
+}
+function adoptFolds() {
+  const f = S.folds || {};
+  folded.clear();
+  (f.projects || []).forEach(id => folded.add(id));
+  foldedHosts.clear();
+  (f.hosts || []).forEach(name => foldedHosts.add(name));
+  for (const [k, w] of foldWant) {
+    const set = k[0] === 'p' ? folded : foldedHosts, id = k.slice(2);
+    if (set.has(id) === w.fold || Date.now() > w.until) foldWant.delete(k);
+    else if (w.fold) set.add(id); else set.delete(id);
+  }
+}
+const toMap = (ids, v) => Object.fromEntries([...ids].map(id => [id, v]));
 
 const BUCKET_CLS = { needs: 'needs', working: 'work', waiting: 'wait', done: 'done', snoozed: 'wait', parked: 'park', shell: 'park' };
 const STAGES = [['plan', 'Plan'], ['build', 'Build'], ['pr', 'PR open'], ['ci', 'CI'], ['review', 'Review'], ['merged', 'Merged']];
@@ -303,13 +331,13 @@ function noteWork() {
 function routeSide() {
   const to = { projects: 'explorer' }[route.name]
     || (plug(route.name)?.side?.view ? route.name : '');
-  if (to && to !== side) { side = to; store('side', side); }
+  if (to && to !== side && wide.matches) { side = to; setPref('side', side); }  // a phone has no side panel: it leaves the server's alone
 }
 
 function setSideHidden(hidden) {
   sideHidden = hidden;
   sidePeek = false;
-  store('sideHidden', hidden ? '1' : '0');
+  setPref('sideHidden', hidden);
   render();
 }
 
@@ -1453,7 +1481,7 @@ const isMac = /Mac/.test(navigator.platform);
 const HAS_PRIMARY = /Linux|BSD/.test(navigator.platform) && !/Android/.test(navigator.userAgent);
 
 function fontSize() {
-  return Number(localStorage.getItem('mute.fontSize')) || (wide.matches ? 13 : 11);
+  return Number(pref('fontSize', 0)) || (wide.matches ? 13 : 11);  // no control sets it: PATCH /api/prefs {fontSize}
 }
 
 function mountTerm(slot, sid) {
@@ -1630,7 +1658,7 @@ function termKeys(t, e) {
 function sideOrGo(which, hash) {
   if (!wide.matches) { go(hash); return; }
   side = which;
-  store('side', side);
+  setPref('side', side);
   if (fullPage() && !sideHidden) { sidePeek = true; render(); } else setSideHidden(false);
 }
 
@@ -2371,8 +2399,8 @@ const ACTIONS = {
       if (route.name !== d.side) {
         if (p.side?.view) {
           side = d.side;
-          store('side', side);
-          if (sideHidden) { sideHidden = false; store('sideHidden', '0'); }
+          setPref('side', side);
+          if (sideHidden) { sideHidden = false; setPref('sideHidden', false); }
         }
         go(`#/${d.side}`);
         return;
@@ -2385,14 +2413,14 @@ const ACTIONS = {
     } else if (plug(route.name)?.side) {
       // The Explorer's button, on a plugin's page: back to the work that was on screen before it.
       side = d.side;
-      store('side', side);
-      if (sideHidden) { sideHidden = false; store('sideHidden', '0'); }
+      setPref('side', side);
+      if (sideHidden) { sideHidden = false; setPref('sideHidden', false); }
       go(workHash || '#/projects');
       return;
     }
     if (d.side === side && !sideHidden) { setSideHidden(true); return; }
     side = d.side;
-    store('side', side);
+    setPref('side', side);
     if (sideHidden) setSideHidden(false); else render();
   },
   'toggle-side': () => toggleSide(),
@@ -2424,27 +2452,17 @@ const ACTIONS = {
   // Explorer does (asked for on 2026-12-16); the project's menu does it too (`to`).
   'fold': (d, e) => {
     const fold = d.to ? d.to === 'fold' : !folded.has(d.pid);
-    for (const id of d.to || e?.altKey ? subtree(d.pid) : [d.pid]) {
-      if (fold) folded.add(id); else folded.delete(id);
-    }
-    store('folded', [...folded]);
+    setFolds(toMap(d.to || e?.altKey ? subtree(d.pid) : [d.pid], fold));
     render();
   },
   // A computer's group: a click on its heading folds or unfolds it; Alt+click its projects too.
   'fold-host': (d, e) => {
     const name = d.host || '', shut = !foldedHosts.has(name);
-    if (shut) foldedHosts.add(name); else foldedHosts.delete(name);
-    store('foldedHosts', [...foldedHosts]);
-    if (e?.altKey) {
-      for (const id of kids('', name).flatMap(p => subtree(p.id))) {
-        if (shut) folded.add(id); else folded.delete(id);
-      }
-      store('folded', [...folded]);
-    }
+    setFolds(e?.altKey ? toMap(kids('', name).flatMap(p => subtree(p.id)), shut) : {}, { [name]: shut });
     render();
   },
-  'fold-all': () => { S.projects.forEach(p => folded.add(p.id)); store('folded', [...folded]); render(); },
-  'unfold-all': () => { folded.clear(); store('folded', []); render(); },
+  'fold-all': () => { setFolds(toMap(S.projects.map(p => p.id), true)); render(); },
+  'unfold-all': () => { setFolds(toMap(folded, false)); render(); },
   'project-settings': d => projectSettingsDialog(d.pid),
   'new-worktree': d => worktreeDialog(d.pid),
   'delete-project': async d => {
@@ -2908,8 +2926,8 @@ function dropItem(d, t) {
   } else {
     order = sibs.length ? orderOf(sibs[sibs.length - 1]) + 1 : nowS();
   }
-  if (t.how === 'into' && folded.delete(t.pid)) store('folded', [...folded]);
-  if (t.how === 'top' && foldedHosts.delete(hostOf(d.id))) store('foldedHosts', [...foldedHosts]);  // onto a folded computer's heading
+  if (t.how === 'into' && folded.has(t.pid)) setFolds({ [t.pid]: false });
+  if (t.how === 'top' && foldedHosts.has(hostOf(d.id))) setFolds({}, { [hostOf(d.id)]: false });  // onto a folded computer's heading
   const name = proj(d.id)?.name;
   act(api('PATCH', `/api/projects/${d.id}`, { parent, order }),
     t.how === 'into' ? `${name} is now inside ${target.name}` : t.how === 'top' ? `${name} is a top-level project` : `Moved ${name}`);
@@ -2933,13 +2951,13 @@ function dropItem(d, t) {
       grip.removeEventListener('pointerup', up);
       grip.removeEventListener('pointercancel', up);
       document.body.classList.remove('resizing');
-      store('sideWidth', String(sideWidth));
+      setPref('sideWidth', sideWidth);
     };
     grip.addEventListener('pointermove', move);
     grip.addEventListener('pointerup', up);
     grip.addEventListener('pointercancel', up);
   });
-  grip.addEventListener('dblclick', () => { sideWidth = SIDE_W; store('sideWidth', String(SIDE_W)); render(); });
+  grip.addEventListener('dblclick', () => { sideWidth = SIDE_W; setPref('sideWidth', SIDE_W); render(); });
 }
 
 // ---------------------------------------------------------------- keyboard
@@ -3039,9 +3057,13 @@ function connectEvents() {
     if (msg.type !== 'state') return;
     S = msg;
     skew = msg.now - Date.now() / 1000;
+    const first = !loaded;
     loaded = true;
+    adoptPrefs();
+    if (first) routeSide();  // the side panel's view, now that the server says which it was
     adoptFull();
     adoptSeen();
+    adoptFolds();
     loadPlugins();
     render();
   };
@@ -3172,6 +3194,9 @@ function register(name, spec) {
 // What a plugin's script may use of the page.
 window.mute = {
   register, api, act, toast, esc, btn, attrs, clock, age, short, shortPath, go, render, nowS,
+  // What a plugin remembers, the same in every browser (nothing goes in the browser's storage):
+  // pref('<name>.<key>', default), setPref('<name>.<key>', value; null forgets it).
+  pref, setPref,
   get state() { return S; },
   get route() { return route; },
   wide: () => wide.matches,
@@ -3186,5 +3211,4 @@ window.mute = {
 setInterval(() => { if (!dlg.open) render(); }, 15000);
 wide.addEventListener('change', render);
 noteWork();
-routeSide();
 connectEvents();

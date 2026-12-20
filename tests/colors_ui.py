@@ -72,8 +72,6 @@ try:
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"{BASE}/#/project/{pid}")
-        page.evaluate("localStorage.removeItem('mute.folded'); localStorage.removeItem('mute.full')")
-        page.reload()
         leaf = lambda n: page.locator(f'#side .trow.sess[data-sid="{sid[n]}"]')
         card = lambda n: page.locator(f'#view .srow[data-sid="{sid[n]}"]')
         leaf("c1").wait_for()

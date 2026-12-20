@@ -64,8 +64,6 @@ try:
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"{BASE}/#/projects")
-        page.evaluate("localStorage.removeItem('mute.folded')")
-        page.reload()
 
         leaf = lambda n: page.locator(f'#side .trow.sess[data-sid="{sid[n]}"]')
         prow = lambda p: page.locator(f'#side .trow.proj[data-pid="{pid[p]}"]')

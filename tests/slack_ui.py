@@ -5,6 +5,7 @@ A live message is a .json file dropped in the test server's slack-inbox folder (
 
     uv run --no-project --with playwright==1.63.0 python -I tests/slack_ui.py /tmp/slack-shots [INBOX] [firefox]
 """
+import atexit
 import glob
 import json
 import os
@@ -101,6 +102,22 @@ def badge(page, sel):
     b = page.locator(sel)
     return "" if b.count() == 0 or b.first.is_hidden() else b.first.inner_text()
 
+
+# What has been seen is mute's server's (2026-12-19), not the browser's: start from none, as a
+# first look would.
+urllib.request.urlopen(urllib.request.Request(U + "/api/prefs", method="PATCH", headers={"Content-Type": "application/json"},
+                                              data=json.dumps({"slack.seen": None, "slack.pingsOnly": None}).encode())).read()
+
+
+def reset_side():
+    """The side panel's view, width and hidden state are the server's (2026-12-19), shared by
+    every test on the test server: put them back, so a test after this one finds the Explorer."""
+    urllib.request.urlopen(urllib.request.Request(U + "/api/prefs", method="PATCH", headers={"Content-Type": "application/json"},
+                                                  data=json.dumps({"side": None, "sideHidden": None, "sideWidth": None}).encode())).read()
+
+
+reset_side()
+atexit.register(reset_side)  # crashed too
 
 with sync_playwright() as pw:
     br = launch(pw)

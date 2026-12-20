@@ -2,8 +2,8 @@
 /* mute's Slack plugin, the page's part: what `slackntfy --monitor` shows, from the server's
    feed (plugin.py). Each snapshot says how many messages the server holds (its `seq`); the
    page fetches the ones it does not have yet, whether or not the Slack view is on screen,
-   so the activity bar can count what is new. What counts as new (seen in this browser) is
-   kept in localStorage. The one thing it changes in Slack is how far you have read, and only
+   so the activity bar can count what is new. What counts as new (not seen yet, in any browser)
+   is kept by mute's server (mute.pref). The one thing it changes in Slack is how far you have read, and only
    when Mark read is pressed (markRead): it never posts. */
 (() => {
   const { api, esc, go, render, age, nowS } = mute;
@@ -18,11 +18,12 @@
   const opened = new Map();    // the message a thread was opened under (cid:ts) -> its thread key
   const marking = new Set();   // what is being marked read in Slack: a cid, or 'all'
 
-  const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-  const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } };
-  // What this browser has seen: everything up to `floor`, and each conversation up to conv[cid].
-  let seen = load('mute.slack.seen', null);
-  let pingsOnly = !!load('mute.slack.pingsOnly', false);
+  // What has been seen: everything up to `floor`, and each conversation up to conv[cid]. mute's
+  // server keeps it, the same in every browser (asked for on 2026-12-19: it was this browser's,
+  // in its storage, and went with its data). Set as a new object each time, never changed in place.
+  const getSeen = () => mute.pref('slack.seen', null);
+  const setSeen = v => mute.setPref('slack.seen', v);
+  const pingsOnly = () => !!mute.pref('slack.pingsOnly', false);
 
   // ----- the feed
 
@@ -34,10 +35,7 @@
       const msgs = reset ? messages : F.msgs.concat(messages);
       msgs.sort((a, b) => a.t - b.t);
       F = { ...F, ...rest, msgs, failed: '', loaded: true };
-      if (!seen) {  // the first time: what is already there is not new
-        seen = { floor: msgs.length ? msgs[msgs.length - 1].t : nowS(), conv: {} };
-        keep('mute.slack.seen', seen);
-      }
+      if (!getSeen()) setSeen({ floor: msgs.length ? msgs[msgs.length - 1].t : nowS(), conv: {} });  // the first time: what is already there is not new
     } catch (e) {
       F = { ...F, failed: e.message };
       failedAt = Date.now();
@@ -59,31 +57,32 @@
     for (let i = F.msgs.length - 1; i >= 0; i--) if (!cid || F.msgs[i].cid === cid) return F.msgs[i].t;
     return 0;
   };
-  const isNew = (m, by = seen) => !!by && !m.me && m.t > Math.max(by.floor, by.conv[m.cid] || 0);
+  const isNew = (m, by = getSeen()) => !!by && !m.me && m.t > Math.max(by.floor, by.conv[m.cid] || 0);
   // A page marks as new what was new when it opened (and what arrives while it is open),
   // though opening it is what makes them seen.
   let opening = { key: '', seen: null };
   function seenAtOpening() {
     const key = `${mute.route.name}/${mute.route.id}`;
+    const seen = getSeen();
     if (opening.key !== key) opening = { key, seen: seen && { floor: seen.floor, conv: { ...seen.conv } } };
     return opening.seen;
   }
 
   // A conversation on screen is seen; the whole feed on screen is everything seen.
   function markSeen() {
-    const r = mute.route;
+    const r = mute.route, seen = getSeen();
     if (!seen || !F.loaded || document.hidden || r.name !== NAME) return;
     const all = r.id === 'all' || (!r.id && mute.wide());
-    let changed = false;
+    let next = null;
     if (all) {
       const t = lastT();
-      if (t > seen.floor) { seen = { floor: t, conv: {} }; changed = true; }
+      if (t > seen.floor) next = { floor: t, conv: {} };
     } else if (r.id) {
       const t = lastT(r.id);
-      if (t > Math.max(seen.floor, seen.conv[r.id] || 0)) { seen.conv[r.id] = t; changed = true; }
+      if (t > Math.max(seen.floor, seen.conv[r.id] || 0)) next = { ...seen, conv: { ...seen.conv, [r.id]: t } };
     }
-    if (changed) {
-      keep('mute.slack.seen', seen);
+    if (next) {
+      setSeen(next);
       setTimeout(render, 0);
     }
   }
@@ -102,10 +101,10 @@
     try {
       const r = await api('POST', `/api/plugins/${NAME}/mark`, d.cid ? { cid: d.cid, seq } : { all: true, seq });
       const t = shown.reduce((n, m) => Math.max(n, m.t), 0);
+      const seen = getSeen();
       if (seen && t) {
-        if (!d.cid) { if (t > seen.floor) seen = { floor: t, conv: {} }; }
-        else seen.conv[d.cid] = Math.max(seen.conv[d.cid] || 0, t);
-        keep('mute.slack.seen', seen);
+        if (!d.cid) { if (t > seen.floor) setSeen({ floor: t, conv: {} }); }
+        else setSeen({ ...seen, conv: { ...seen.conv, [d.cid]: Math.max(seen.conv[d.cid] || 0, t) } });
         opening = { key: '', seen: null };  // the page on screen loses its new marks too
       }
       mute.toast(markedText(r, !d.cid), !!r.failed?.length);
@@ -336,7 +335,7 @@
     }
     const c = cid ? convs().find(x => x.cid === cid) : null;
     let list = cid ? F.msgs.filter(m => m.cid === cid) : F.msgs;
-    if (!cid && pingsOnly) list = list.filter(m => m.ping);
+    if (!cid && pingsOnly()) list = list.filter(m => m.ping);
     const more = list.length > limit;
     list = list.slice(-limit);
     const title = c ? convName(c) : cid || 'Slack';
@@ -345,13 +344,13 @@
       <h1>${c ? KIND_ICON[c.kind] || '' : ''}${esc(title)}</h1>
       <span class="muted small">${c ? `${c.n} message${c.n === 1 ? '' : 's'} in the last ${esc(String(F.since_hours))} h` : esc(F.me.team ? `${F.me.team} · every conversation, the newest last` : '')}</span>
       <span class="spacer"></span>
-      ${cid ? '' : `<button type="button" class="btn small ghost${pingsOnly ? ' on' : ''}" data-act="slack-pings" aria-pressed="${pingsOnly}" title="Only what slackntfy would push: DMs, mentions, watched keywords">For me only</button>`}
+      ${cid ? '' : `<button type="button" class="btn small ghost${pingsOnly() ? ' on' : ''}" data-act="slack-pings" aria-pressed="${pingsOnly()}" title="Only what slackntfy would push: DMs, mentions, watched keywords">For me only</button>`}
       ${list.length ? markButton(cid, cid ? 'Mark read' : 'Mark all read', cid ? 'Mark this conversation read in Slack, up to its newest message here'
         : 'Mark every conversation read in Slack, up to its newest message here') : ''}
       ${cid && convUrl(cid) ? `<a class="btn small ghost" href="${esc(convUrl(cid))}" target="_blank" rel="noopener noreferrer">Open in Slack</a>` : ''}
       ${stateChip()}</div>`;
     const body = list.length ? feed(list, !cid)
-      : F.loaded ? `<p class="empty">${cid ? 'Nothing here in the last hours the feed holds.' : pingsOnly ? 'Nothing for you in what the feed holds.' : `No messages in the last ${esc(String(F.since_hours))} h.`}</p>` : '';
+      : F.loaded ? `<p class="empty">${cid ? 'Nothing here in the last hours the feed holds.' : pingsOnly() ? 'Nothing for you in what the feed holds.' : `No messages in the last ${esc(String(F.since_hours))} h.`}</p>` : '';
     return `<div class="page slack feed">${head}${banner()}
       ${more ? `<button type="button" class="btn small ghost slmore" data-act="slack-more">Earlier messages</button>` : ''}
       <div class="slfeed">${body}</div></div>`;
@@ -373,7 +372,7 @@
   function stick() {
     const el = document.querySelector('#view .page.slack.feed');
     if (!el) { lastView = ''; return; }
-    const v = `${mute.route.id || 'all'}|${pingsOnly}`, n = F.msgs.length;
+    const v = `${mute.route.id || 'all'}|${pingsOnly()}`, n = F.msgs.length;
     if (v !== lastView) { el.scrollTop = el.scrollHeight; atBottom = true; } else if (n !== lastCount && atBottom) el.scrollTop = el.scrollHeight;
     lastView = v;
     lastCount = n;
@@ -411,7 +410,7 @@
     actions: {
       'slack-thread': d => toggleThread(d),
       'slack-mark': d => markRead(d),
-      'slack-pings': () => { pingsOnly = !pingsOnly; keep('mute.slack.pingsOnly', pingsOnly); render(); },
+      'slack-pings': () => { mute.setPref('slack.pingsOnly', !pingsOnly()); render(); },
       'slack-more': () => {
         const el = document.querySelector('#view .page.slack.feed');
         const fromBottom = el ? el.scrollHeight - el.scrollTop : 0;

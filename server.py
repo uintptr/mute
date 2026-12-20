@@ -61,8 +61,9 @@ GH = shutil.which("gh")
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
 HOST = socket.gethostname().split(".")[0]  # the real one: also what the Host header may name (allowed_host)
 # What the page set for this mute, in <state>/settings.json: "push" and "push_since", whether
-# the bell pushes to the phone (see push_on); "name", what the page calls this
-# computer instead of its hostname (asked for on 2026-12-17). See my_name and api_here.
+# the bell pushes to the phone (see push_on); "folded" and "folded_hosts", the Explorer's folds
+# (see api_folds); "page", what else the page remembers (see api_prefs); "name", what the page
+# calls this computer instead of its hostname (asked for on 2026-12-17). See my_name and api_here.
 SETTINGS: dict[str, Any] = {}
 
 
@@ -314,6 +315,8 @@ def snapshot() -> dict[str, Any]:
         "plugins": [p.view() for p in PLUGINS.values()],
         "unread": sum(1 for n in NOTES if not n["read"]),
         "push": push_view(),
+        "folds": folds_view(),
+        "prefs": prefs_view(),
         "hosts": [r.view() for r in HOSTS.values()],
     }
     if not REMOTE:
@@ -3566,6 +3569,84 @@ def load_hosts() -> None:
             HOSTS[name] = Remote(name, str(entry["ssh"]))
 
 
+# The Explorer's folds (asked for on 2026-12-19: kept in the browser, they went with its site
+# data): SETTINGS["folded"], the projects folded away (another computer's as id@name), and
+# SETTINGS["folded_hosts"], the computers' headings ('' is this one's), the same for every browser.
+FOLDS = (("projects", "folded"), ("hosts", "folded_hosts"))
+
+
+def live_folds(field: str, ids: Any) -> list[str]:
+    """Without projects gone, here or with their computer, and computers no longer added."""
+    if field == "folded":
+        return sorted(i for i in ids if (split_id(i)[1] in HOSTS if split_id(i)[1] else i in PROJECTS))
+    return sorted(n for n in ids if not n or n in HOSTS)
+
+
+def folds_view() -> dict[str, list[str]]:
+    return {key: live_folds(field, SETTINGS.get(field) or []) for key, field in FOLDS}
+
+
+async def api_folds(request: web.Request) -> web.Response:
+    """PATCH {"projects": {id: true|false}, "hosts": {name: true|false}}: true folds, false
+    unfolds; what isn't named stays as it is, so two browsers don't undo each other's."""
+    body = await body_json(request)
+    asked = {}
+    for key, field in FOLDS:
+        got = body.get(key) or {}
+        if not isinstance(got, dict) or len(got) > 2000 or not all(
+                isinstance(k, str) and len(k) <= 200 and isinstance(v, bool) for k, v in got.items()):
+            raise web.HTTPBadRequest(text=f"{key} must map ids to true (fold) or false (unfold)")
+        asked[field] = got
+    for field, got in asked.items():
+        have = set(SETTINGS.get(field) or [])
+        have |= {k for k, v in got.items() if v}
+        have -= {k for k, v in got.items() if not v}
+        if have := live_folds(field, have):
+            SETTINGS[field] = have
+        else:
+            SETTINGS.pop(field, None)
+    write_json(STATE / "settings.json", SETTINGS)
+    log.debug("folds: %s from %s", json.dumps(asked), client(request))
+    Bus.changed(save=False)
+    return web.json_response(folds_view())
+
+
+# What the page remembers, the same for every browser (asked for on 2026-12-19: the page keeps
+# nothing in the browser's storage, which clearing its data loses): SETTINGS["page"], each key's
+# JSON value, the snapshot's `prefs`, set by PATCH /api/prefs. The page's own (side, sideHidden,
+# sideWidth, fontSize) and its plugins' (slack.seen, slack.pingsOnly, vms.rowHeight, vms.sort,
+# vms.columns).
+PREF_KEY = re.compile(r"[A-Za-z][\w.-]{0,63}")
+PREFS_MAX = 256 * 1024  # bytes of JSON, all keys together
+
+
+def prefs_view() -> dict[str, Any]:
+    return dict(SETTINGS.get("page") or {})
+
+
+async def api_prefs(request: web.Request) -> web.Response:
+    """PATCH {key: value}: sets each key named (null forgets it); the others stay as they are."""
+    body = await body_json(request)
+    page = prefs_view()
+    for key, value in body.items():
+        if not PREF_KEY.fullmatch(key):
+            raise web.HTTPBadRequest(text=f"{short(key, 80)!r}: a name of letters, digits, _ . and - (64 at most)")
+        if value is None:
+            page.pop(key, None)
+        else:
+            page[key] = value
+    if len(json.dumps(page)) > PREFS_MAX:
+        raise web.HTTPBadRequest(text=f"Too much to keep: {PREFS_MAX // 1024} KB at most, all together")
+    if page:
+        SETTINGS["page"] = page
+    else:
+        SETTINGS.pop("page", None)
+    write_json(STATE / "settings.json", SETTINGS)
+    log.debug("prefs: %s set from %s", ", ".join(body), client(request))
+    Bus.changed(save=False)
+    return web.json_response(page)
+
+
 async def api_here(request: web.Request) -> web.Response:
     """PATCH {name}: what the page calls this computer (the top bar, the tab's title, "Projects @
     name"); empty gives back its hostname. Only shown: the hostname stays what mute checks the
@@ -4845,6 +4926,8 @@ def main() -> None:
         web.get("/ws/events", ws_events),
         web.get("/ws/term/{id}", ws_term),
         web.patch("/api/here", api_here),
+        web.patch("/api/folds", api_folds),
+        web.patch("/api/prefs", api_prefs),
         web.get("/api/hosts/ssh", api_ssh_hosts),
         web.post("/api/hosts", api_host_add),
         web.delete("/api/hosts/{name}", api_host_remove),

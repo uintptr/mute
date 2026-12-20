@@ -21,12 +21,12 @@ It is the one thing the page changes in Slack: it never posts or reacts. And it 
 - what arrived after the page last showed it stays unread: the page says how far it had got (`seq`), and nothing newer is marked;
 - thread replies keep Slack's own thread marker, which this does not move: a thread is still unread in Slack's Threads until you open it there.
 
-New messages are counted per browser:
+New messages are counted the same in every browser (mute's server keeps what you have seen):
 - messages that arrived since you last looked are new, marked with a bar on their left;
 - a conversation with new messages is in bold in the list, with their count (yellow when some are for you);
 - the activity bar's button, and Slack in the phone's bottom bar, count the new ones for you.
 
-Opening a conversation is looking at it; the whole feed on screen is looking at all of them. The first time a browser opens mute with the plugin, what is already there is not new.
+Opening a conversation is looking at it; the whole feed on screen is looking at all of them. The first time mute shows the plugin, what is already there is not new.
 
 It adds:
 - a button with a speech bubble to the activity bar, under the plugins before it. The side panel lists the conversations; the page shows the feed;

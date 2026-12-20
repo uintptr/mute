@@ -1,6 +1,8 @@
 """Folding in the Explorer, on the throwaway mute (tests/test-server, port 7710): a click on a
 project's chevron folds it alone; Alt+click, or its menu, folds or unfolds everything inside it.
 A click on its name folds or unfolds it too, and opens its page (not on a phone).
+The server keeps the folds (PATCH /api/folds): another browser sees them at once, a new one with
+no site data too, and nothing goes in the browser's storage.
 Then a session's right-click menu: Rename, Waiting on… / Park, Close.
 Chromium by default, or the browser named second. Screenshots go to OUT.
 
@@ -11,6 +13,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -36,6 +39,19 @@ def call(method, path, body=None):
         return json.loads(r.read() or b"null")
 
 
+def unfold_all():
+    f = call("GET", "/api/state")["folds"]
+    call("PATCH", "/api/folds", {"projects": {i: False for i in f["projects"]}, "hosts": {h: False for h in f["hosts"]}})
+
+
+def refused(body):
+    try:
+        call("PATCH", "/api/folds", body)
+        return None
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
 def launch(pw):
     if BROWSER == "firefox":
         return pw.firefox.launch()
@@ -56,16 +72,16 @@ try:
         page = br.new_page(viewport={"width": 1400, "height": 900})
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
+        unfold_all()
         page.goto(f"{BASE}/#/projects")
-        page.evaluate("localStorage.removeItem('mute.folded')")
-        page.reload()
 
         prow = lambda n: page.locator(f'#side .trow.proj[data-pid="{pid[n]}"]')
         srow = lambda n: page.locator(f'#side .trow.sess[data-sid="{sid[n]}"]')
         chev = lambda n: prow(n).locator("button.tw")
         shown = lambda *ns: all(prow(n).count() == 1 for n in ns)
         hidden = lambda *ns: all(prow(n).count() == 0 for n in ns)
-        stored = lambda: set(json.loads(page.evaluate("localStorage.getItem('mute.folded') || '[]'")))
+        # The server's folds, once this page's last fold is there (a snapshot agreed: foldWant empty).
+        stored = lambda: (page.wait_for_function("foldWant.size === 0", timeout=5000), set(call("GET", "/api/state")["folds"]["projects"]))[1]
         srow("Deep").wait_for()
         check("everything starts open", shown("Top", "Mid", "Deep", "Side") and srow("Deep").count() == 1)
         check("a project with sub-projects says what Alt+click does", "Alt+click" in (chev("Top").get_attribute("title") or ""))
@@ -74,6 +90,12 @@ try:
         chev("Top").click(modifiers=["Alt"])
         page.wait_for_timeout(200)
         check("Alt+click folds it and everything inside", hidden("Mid", "Deep", "Side") and {pid["Top"], pid["Mid"], pid["Deep"], pid["Side"]} <= stored(), stored())
+        check("the server keeps them, not the browser", page.evaluate("localStorage.length") == 0)
+        fresh = br.new_context(viewport={"width": 1400, "height": 900}).new_page()  # no site data
+        fresh.goto(f"{BASE}/#/projects")
+        fresh.locator(f'#side .trow.proj[data-pid="{pid["Top"]}"]').wait_for()
+        check("a browser with no site data has the same folds",
+              all(fresh.locator(f'#side .trow.proj[data-pid="{pid[n]}"]').count() == 0 for n in ("Mid", "Deep", "Side")))
         chev("Top").click()
         page.wait_for_timeout(200)
         check("a click then opens it alone: its sub-projects stay folded",
@@ -86,6 +108,13 @@ try:
         page.wait_for_timeout(200)
         check("Alt+click on a folded one unfolds everything inside", shown("Mid", "Deep", "Side") and srow("Deep").count() == 1
               and not ({pid["Top"], pid["Mid"], pid["Deep"], pid["Side"]} & stored()), stored())
+        fresh.locator(f'#side .trow.sess[data-sid="{sid["Deep"]}"]').wait_for(timeout=3000)
+        check("another browser follows at once", all(fresh.locator(f'#side .trow.proj[data-pid="{pid[n]}"]').count() == 1 for n in ("Mid", "Deep", "Side")))
+        fresh.context.close()
+        check("the API refuses what isn't true or false", refused({"projects": {pid["Lone"]: "yes"}}) == 400
+              and refused({"hosts": ["x"]}) == 400 and pid["Lone"] not in stored())
+        call("PATCH", "/api/folds", {"projects": {"gone-long-ago": True, "x1@nowhere": True}})
+        check("…and forgets projects that are gone, here or with their computer", not ({"gone-long-ago", "x1@nowhere"} & stored()), stored())
 
         def menu(name):
             prow(name).locator("a.tl").click(button="right")
@@ -176,11 +205,12 @@ try:
 
         phone = br.new_page(viewport={"width": 390, "height": 844}, is_mobile=BROWSER != "firefox", has_touch=True)
         phone.goto(f"{BASE}/#/projects")
-        before = json.loads(phone.evaluate("localStorage.getItem('mute.folded') || '[]'"))
+        phone.wait_for_function("S.now > 0")
+        before = stored()
         phone.locator(f'.trow.proj[data-pid="{pid["Top"]}"] a.tl').tap()
         phone.wait_for_timeout(300)
         check("phone: a tap opens the project, folding nothing",
-              phone.evaluate("location.hash") == f"#/project/{pid['Top']}" and json.loads(phone.evaluate("localStorage.getItem('mute.folded') || '[]'")) == before,
+              phone.evaluate("location.hash") == f"#/project/{pid['Top']}" and stored() == before,
               phone.evaluate("location.hash"))
         phone.close()
 
@@ -224,6 +254,7 @@ try:
         check("no page errors", not errors, errors)
         br.close()
 finally:
+    unfold_all()
     for s in sid.values():
         call("DELETE", f"/api/sessions/{s}")
     for name in ("Deep", "Mid", "Side", "Top", "Lone", "Empty"):

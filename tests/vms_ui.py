@@ -4,10 +4,13 @@ in <test dir>/gcloud.log). Desktop and phone; screenshots go to OUT.
 
     uv run --no-project --with playwright==1.63.0 python -I tests/vms_ui.py /tmp/vms-shots [firefox]
 """
+import atexit
 import glob
+import json
 import os
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -23,6 +26,13 @@ fails = 0
 GCLOUD_LOG = os.path.join(max(glob.glob("/tmp/mute-test.*/"), key=os.path.getmtime), "gcloud.log")
 
 
+def set_prefs(**prefs):
+    """What the page remembers is the server's (PATCH /api/prefs), not the browser's."""
+    req = urllib.request.Request(U + "/api/prefs", method="PATCH", data=json.dumps(prefs).encode(),
+                                 headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req).read()
+
+
 def side_hidden(page):
     """The side panel is out of the way (the VMs page has the whole width)."""
     return page.evaluate("document.body.classList.contains('side-hidden')") and not page.locator("#side").is_visible()
@@ -33,6 +43,17 @@ def check(name, ok, extra=""):
     fails += not ok
     print(("ok   " if ok else "FAIL ") + name + (f"  ({extra})" if extra else ""))
 
+
+
+def reset_side():
+    """The side panel's view, width and hidden state are the server's (2026-12-19), shared by
+    every test on the test server: put them back, so a test after this one finds the Explorer."""
+    urllib.request.urlopen(urllib.request.Request(U + "/api/prefs", method="PATCH", headers={"Content-Type": "application/json"},
+                                                  data=json.dumps({"side": None, "sideHidden": None, "sideWidth": None}).encode())).read()
+
+
+reset_side()
+atexit.register(reset_side)  # crashed too
 
 with sync_playwright() as pw:
     br = pw.firefox.launch() if BROWSER == "firefox" else pw.chromium.launch(executable_path=exe)
@@ -259,20 +280,23 @@ with sync_playwright() as pw:
           (page.evaluate("location.hash"), side_hidden(page), ex.get_attribute("aria-pressed")))
     page.evaluate("location.hash = '#/vms'")
     page.wait_for_timeout(400)
-    # A browser that had kept the old VMs side panel gets the Explorer.
-    page.evaluate("localStorage.setItem('mute.side', 'vms'); location.hash = '#/project/none'")
+    # A side panel kept from before as the old VMs one gets the Explorer.
+    set_prefs(side="vms")
+    page.evaluate("location.hash = '#/project/none'")
     page.reload()
     page.wait_for_selector("#side .sidehead", timeout=8000)
     check("an old VMs side panel is the Explorer now", "explorer" in page.inner_text("#side .sidehead").lower(), page.inner_text("#side .sidehead"))
-    # Sessions by state is no side view any more: a browser that kept it gets the Explorer, and
+    # Sessions by state is no side view any more: kept from before, it is the Explorer, and
     # #/sessions goes to the Explorer, where every session is.
-    page.evaluate("localStorage.setItem('mute.side', 'states'); location.hash = '#/project/none'")
+    set_prefs(side="states")
+    page.evaluate("location.hash = '#/project/none'")
     page.reload()
     page.wait_for_selector("#side .sidehead", timeout=8000)
     check("a kept Sessions by state side panel is the Explorer now", "explorer" in page.inner_text("#side .sidehead").lower(), page.inner_text("#side .sidehead"))
     # The Inbox is no side view either: a page with its list beside the item, and not the home.
     check("no Inbox button in the activity bar", page.locator('#activity [data-side="inbox"]').count() == 0)
-    page.evaluate("localStorage.setItem('mute.side', 'inbox'); location.hash = '#/project/none'")
+    set_prefs(side="inbox")
+    page.evaluate("location.hash = '#/project/none'")
     page.reload()
     page.wait_for_selector("#side .sidehead", timeout=8000)
     check("a kept Inbox side panel is the Explorer now", "explorer" in page.inner_text("#side .sidehead").lower(), page.inner_text("#side .sidehead"))

@@ -90,7 +90,9 @@ On a phone, mute opens on the Inbox, and the bottom bar has Inbox, Projects (the
 
 The button's tooltip says where. The side panels' terminal icons, the project page's New shell and the Explorer's "New shell here" do the same. The ▾ next to it (or `n`) opens the full New session dialog, filled in for the same place: for Claude, a first prompt, or an earlier conversation.
 
-Drag the side panel's edge to resize it. Alt ⇧ F (anywhere but a text box), or the bottom icon of the activity bar, hides it.
+Drag the side panel's edge to resize it (double-click the edge for the usual width). Alt ⇧ F (anywhere but a text box), or the bottom icon of the activity bar, hides it.
+
+mute keeps nothing in your browser: its width, whether it is hidden, which view it shows, the folds, what you have seen in Slack and the VMs table's layout are kept by mute itself (`state/settings.json`), with your sessions and projects. Every browser shows the same, a change in one shows in the others at once, and clearing a browser's data loses nothing.
 
 The Explorer is a tree of projects, with their sub-projects and sessions inside them:
 - drag a project onto another to make it a sub-project;
@@ -101,7 +103,7 @@ The Explorer is a tree of projects, with their sub-projects and sessions inside 
 
 A project that holds others shows how many sessions are waiting on you, its sub-projects' included. On a phone, use the "Inside" field in a project's settings instead of dragging.
 
-A click on a project's name, or on the arrow left of it, folds or unfolds it, and folds stay as they are in this browser. The click on its name also opens its page, as in VS Code. Alt+click on either folds or unfolds the project with everything inside it (Alt+click on the name leaves the page as it was), and a quick double-click on the name renames it, leaving it as it was. It has to be quicker than elsewhere: two clicks more than a quarter of a second apart fold and unfold it instead, and F2 or Rename in its menu always work. On a phone, a tap on a project's name only opens it; the button at the top of the Explorer folds or unfolds every project.
+A click on a project's name, or on the arrow left of it, folds or unfolds it. mute keeps the folds, so every browser shows the same ones, and clearing a browser's data doesn't lose them. The click on its name also opens its page, as in VS Code. Alt+click on either folds or unfolds the project with everything inside it (Alt+click on the name leaves the page as it was), and a quick double-click on the name renames it, leaving it as it was. It has to be quicker than elsewhere: two clicks more than a quarter of a second apart fold and unfold it instead, and F2 or Rename in its menu always work. On a phone, a tap on a project's name only opens it; the button at the top of the Explorer folds or unfolds every project.
 
 Double-click a name in the Explorer, or press F2 on it, to rename it. Right-click a project (long-press on a phone) for a menu with:
 - its colour: one of twelve, none, or any colour from the picker;
@@ -218,7 +220,7 @@ A computer's heading in the Explorer is "Projects @ name", with its projects and
 
 **Logging in with a password.** When a computer refuses your key and takes a password, or ssh has no host key for it yet, its heading says so, with a **Log in…** button (also in its menu), and mute stops trying by itself: a computer may ban an address whose logins keep failing. Log in… asks for the password. The first time, it also shows the computer's host key fingerprint, to check on that computer (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and tick before anything is sent: ssh then accepts that key and no other. mute logs in once and forgets the password, which is never written to a file, an argument or an environment variable. What stays is that one SSH connection, and all of mute's SSH traffic to that computer goes through it. It runs on its own, so it outlives a restart of mute. It ends when the network drops or either computer sleeps (or with Log out, in the heading's menu), and the Explorer then asks again; the computer's sessions keep running there meanwhile.
 
-A click on a computer's heading (or its arrow) folds its group, this computer's included; Alt+click folds or unfolds its projects too. A folded group's heading counts the sessions in it that are waiting on you. Folds are kept in this browser.
+A click on a computer's heading (or its arrow) folds its group, this computer's included; Alt+click folds or unfolds its projects too. A folded group's heading counts the sessions in it that are waiting on you. mute keeps these folds too.
 
 Its heading's menu also starts a shell or a session there, and makes a project there. New session and New project have a Computer field, and everything else works as it does here: the terminal, the hooks, answering from the page, `mute-notify` and `mute-state`, the Folder fields' completion (that computer's folders, as you type), the earlier conversations to resume (its own). Notes from there come to the bell here, which pushes them to your phone. Sessions and projects stay on their computer: dragging one onto another computer's project is refused.
 
@@ -346,7 +348,7 @@ A plugin is a folder with any of these:
 
   Plugins' buttons and tabs are in the config's order.
 
-  `window.mute` has the page's helpers (`api`, `esc`, `btn`, `clock`, `go`, `render`, …). `mute.showing(name)` says whether the plugin's page or panel is on screen. All of it is in the plugins section of `static/app.js`.
+  `window.mute` has the page's helpers (`api`, `esc`, `btn`, `clock`, `go`, `render`, …). `mute.showing(name)` says whether the plugin's page or panel is on screen. What a plugin remembers goes through mute, never the browser's storage: `mute.pref('<name>.<key>', default)` reads it and `mute.setPref('<name>.<key>', value)` sets it (`null` forgets it), the same in every browser. All of it is in the plugins section of `static/app.js`.
 
 ## Logs
 

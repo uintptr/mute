@@ -149,11 +149,12 @@
   }
 
   // ----- Row height: drag the bottom edge of any VM row and every row follows, the graphs
-  // growing with it. Kept in this browser; a double-click on the edge goes back to the default.
+  // growing with it. Kept by mute's server, the same in every browser (mute.pref: nothing goes
+  // in the browser's storage); a double-click on the edge goes back to the default.
   const ROW = { min: 30, dflt: 36, max: 160, edge: 6 };
-  const ROW_KEY = 'mute.vms.rowHeight';
+  const ROW_KEY = 'vms.rowHeight';
   const clampRow = h => Math.round(Math.min(ROW.max, Math.max(ROW.min, h)));
-  let rowH = (() => { try { return clampRow(Number(localStorage.getItem(ROW_KEY)) || ROW.dflt); } catch { return ROW.dflt; } })();
+  let rowH = clampRow(Number(mute.pref(ROW_KEY, 0)) || ROW.dflt);
   let resizing = null;  // { y, h } while the edge is dragged
   let resizedAt = 0;
   let frame = 0;
@@ -166,7 +167,7 @@
   }
 
   function saveRow() {
-    try { localStorage.setItem(ROW_KEY, String(rowH)); } catch { /* private mode */ }
+    mute.setPref(ROW_KEY, rowH);
   }
 
   // The VM row whose bottom edge the pointer is on.
@@ -250,11 +251,11 @@
   // ----- Columns: a click on a heading sorts the VMs of each group by it (numbers biggest
   // first), a second click reverses, a third goes back to vmtop's order. Dragging a heading's
   // right edge sets the column's width; a double-click on the edge lets it fit its contents
-  // again. Both are kept in this browser.
-  const SORT_KEY = 'mute.vms.sort', WIDTH_KEY = 'mute.vms.columns';
+  // again. Both are kept by mute's server, as the row height is.
+  const SORT_KEY = 'vms.sort', WIDTH_KEY = 'vms.columns';
   const COL = { min: 28, max: 900 };
-  const loadJson = (key, ok) => { try { const v = JSON.parse(localStorage.getItem(key)); return ok(v) ? v : null; } catch { return null; } };
-  const saveJson = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* private mode */ } };
+  const loadJson = (key, ok) => { const v = mute.pref(key, null); return ok(v) ? structuredClone(v) : null; };
+  const saveJson = (key, v) => mute.setPref(key, v && structuredClone(v));  // a copy: colW changes in place
   // What each column sorts by; null goes last whichever way.
   const SORTS = {
     name: vm => vm.name,

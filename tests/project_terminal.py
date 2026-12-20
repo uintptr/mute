@@ -152,7 +152,7 @@ with sync_playwright() as pw:
     page.reload()
     page.wait_for_selector("#view .tview .xterm", timeout=8000)
     check("a reload keeps it", page.evaluate("location.hash") == f"#/t/{sid}" and leaf(sid).get_attribute("href") == f"#/t/{sid}")
-    check("the server keeps it, not the browser", full(sid) is True and page.evaluate("localStorage.getItem('mute.full')") is None, full(sid))
+    check("the server keeps it, not the browser", full(sid) is True and page.evaluate("localStorage.length") == 0, full(sid))
     other_browser = b.new_context(viewport={"width": 1600, "height": 1000})
     ob = other_browser.new_page()
     ob.goto(f"{BASE}/#/project/{pid}/{sid}")
@@ -192,20 +192,6 @@ with sync_playwright() as pw:
     check("and it is gone from the server, full screen and all", full(new) is None)
     made.remove(new)
 
-    # What a browser kept before the server did (mute.full) goes to the server, then out of the browser.
-    old = call("POST", "/api/sessions", {"project": pid, "name": "kept-by-the-browser"})["id"]
-    made.append(old)
-    page.evaluate(f"localStorage.setItem('mute.full', JSON.stringify(['{old}', 'long-gone', 'x1@nowhere']))")
-    page.goto(f"{BASE}/#/project/{pid}")
-    page.reload()
-    page.wait_for_function("localStorage.getItem('mute.full') !== null && !localStorage.getItem('mute.full').includes('%s')" % old, timeout=8000)
-    check("the browser's list goes to the server", full(old) is True, full(old))
-    left = json.loads(page.evaluate("localStorage.getItem('mute.full') || '[]'"))
-    check("a session gone is forgotten; one on a computer not connected is kept for later", left == ["x1@nowhere"], left)
-    page.goto(f"{BASE}/#/project/{pid}/{old}")
-    page.wait_for_function(f"location.hash === '#/t/{old}'", timeout=8000)
-    check("and it opens full screen", True)
-    page.evaluate("localStorage.removeItem('mute.full')")
     check("no page errors", not errors, errors)
 
     # A phone keeps the full-screen terminal.

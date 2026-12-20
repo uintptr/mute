@@ -118,7 +118,9 @@ try:
         # Each computer's group folds by its heading: a click, Alt+click for its projects too.
         far_head = page.locator("#side .tsec.host[data-host=fakebox]")
         far_proj = page.locator(f"#side .trow.proj[data-pid='{p['id']}']")
-        hosts_folded = lambda: json.loads(page.evaluate("localStorage.getItem('mute.foldedHosts') || '[]'"))
+        # The server's folds (2026-12-19), once this page's last fold is there.
+        server_folds = lambda key: (page.wait_for_function("foldWant.size === 0", timeout=5000), call("GET", "/api/state")["folds"][key])[1]
+        hosts_folded = lambda: server_folds("hosts")
         far_head.locator(".hn").click()
         page.wait_for_timeout(200)
         check("a click on a computer's heading folds its group", far_proj.count() == 0
@@ -134,13 +136,13 @@ try:
         check("its chevron unfolds it", hosts_folded() == [])
         far_head.locator(".hn").click(modifiers=["Alt"])
         page.wait_for_timeout(200)
-        folded_ids = json.loads(page.evaluate("localStorage.getItem('mute.folded') || '[]'"))
+        folded_ids = server_folds("projects")
         check("Alt+click folds it and its projects", far_proj.count() == 0 and p["id"] in folded_ids, folded_ids)
         far_head.locator(".hn").click(modifiers=["Alt"])
         far_proj.wait_for(timeout=5000)
         page.wait_for_timeout(200)
         check("Alt+click again opens both", page.locator("#side .trow.sess .nm:text('far in project')").count() == 1
-              and p["id"] not in json.loads(page.evaluate("localStorage.getItem('mute.folded') || '[]'")))
+              and p["id"] not in server_folds("projects"))
         asker = call("POST", "/api/sessions", {"name": "local asker", "cwd": "/tmp", "command": "sleep 100000"})["id"]
         time.sleep(0.5)
         for ev in ({"hook_event_name": "SessionStart", "source": "startup"},
