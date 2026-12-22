@@ -75,7 +75,7 @@ The browser tab's icon is mute's `>` and sparkle. The sparkle is green when all 
 
 On a wide screen, mute opens on the projects (the Explorer and the projects overview); the mute name in the top bar goes back there. Beside it is this computer's name, its hostname to begin with. Double-click it (or F2) to rename it: Enter saves, Escape cancels, and an empty name gives the hostname back. With other computers, "Rename this computer…" in the ⋯ menu of its "Projects @" heading does the same, on a phone too. The name is kept by mute, so every browser shows it: in the top bar, the tab's title, the status bar and the Explorer. It can't be the name of one of the other computers.
 
-On a phone, mute opens on the Inbox, and the bottom bar has Inbox, Projects (the Explorer, every session included) and the plugins' tabs. A terminal's ← goes back to its project.
+On a phone, mute opens on the Inbox, and the bottom bar has Inbox, Projects (the Explorer, every session included) and the plugins' tabs. A terminal's ← goes back to its project. Rather than typing into Claude's terminal there, use the bar at the bottom, "Tell it what to do next": a plain text field, so the phone's autocorrect and dictation work, and the keyboard's Send key sends it. It sits above the tabs, under a project's page (with a menu to pick the session when several agents run there) and under the terminal of a session where an agent runs, so you can read the answer and reply on the same screen. While the agent asks a question, a permission or a plan, the answer bar takes its place.
 
 <p>
 <img src="phone-inbox.png" width="260" alt="The Inbox on a phone: two decisions, one turn to review, and the sessions working or waiting">
@@ -141,7 +141,7 @@ A project is one piece of work: a name, a folder if it has one, and the sessions
 - Check now, rather than waiting for the next check (every minute; `--gh-poll`);
 - Wake the agent when CI or review changes: ticked, a change is typed into the project's idle Claude sessions as their next prompt (`[mute] CI failed on PR #482: lint. Carry on from there.`);
 - the branch's latest build (below);
-- a line to tell the agent what to do next, kept until its current step ends.
+- a line to tell the agent what to do next, kept until its current step ends. On a phone it is a bar at the bottom of the page instead (see below).
 
 A project with a GitHub repo follows the pull request of its branch (or the one set in Project settings). Its status shows as GitHub words it — Draft, Ready for review, Approved, Changes requested, Merged or Closed — next to the project's name, on its card, in the strip at the top of its page and in the status bar; a change of status goes to the project's log and the bell. When several projects follow the same pull request (two checkouts on its branch, or projects sharing a folder), a change is one note in the bell; each project's log still has it.
 

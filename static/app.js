@@ -1363,12 +1363,11 @@ function projectView(pid, sid = '') {
       <span class="chip ${cls}">${label}</span><span class="muted small">${when}</span>${shaHtml}
       ${b.verdict === 'fail' && /\/actions\/runs\//.test(b.url) ? btn('checklog', 'Log', { pid: p.id, url: b.url }, 'small') : ''}</div>`;
   })() : '';
-  const target = agents.find(s => s.bucket !== 'needs') || agents[0];
-  const tell = target ? `<form class="tell1" data-form="send" data-sid="${target.id}" data-key="next-${target.id}">
-      ${agents.length > 1 ? `<select data-change="send-target" data-value="${target.id}" aria-label="Which session">${agents.map(s => `<option value="${s.id}">${esc(s.label)}</option>`).join('')}</select>` : ''}
-      <input name="text" autocomplete="off" aria-label="Tell it what to do next" placeholder="Tell it what to do next${target.state === 'working' ? ' (queued until its current step ends)' : ''}">
-      <button class="btn small">Send</button></form>`
-    : `<div class="tell1"><p class="note">No agent is running in this project.</p>${btn('new-session', 'Start Claude here', { project: p.id, agent: 'claude' }, 'small primary')}</div>`;
+  const target = agents.find(s => s.id === tellTo.get(p.id)) || agents.find(s => s.bucket !== 'needs') || agents[0];
+  // On a phone the line is a bar at the bottom of the page instead (tellForm).
+  const bar = target && !wide.matches ? tellForm(target, agents, true, p.id) : '';
+  const tell = !target ? `<div class="tell1"><p class="note">No agent is running in this project.</p>${btn('new-session', 'Start Claude here', { project: p.id, agent: 'claude' }, 'small primary')}</div>`
+    : bar ? '' : tellForm(target, agents, false, p.id);
   const watch = `<div class="card watch" data-key="watch-${p.id}">
       <div class="wrow">${prRow}
         <label class="switch" title="When on, an idle Claude session here gets the result typed in and carries on. You hear about it only if it then needs you."><input type="checkbox" data-change="wake" data-pid="${p.id}" ${p.wake ? 'checked' : ''}>Wake the agent when CI or review changes</label>
@@ -1404,7 +1403,21 @@ function projectView(pid, sid = '') {
       <div class="card"><div class="cardhead"><b>What happened</b><span class="muted small">the readable version, not the scrollback</span></div>
         <div class="log">${log.length ? log.slice(0, 80).map(e => `<div class="e"><span class="t">${clock(e.t)}</span><span class="who ${whoCls[e.who] || 'muted'}">${esc(e.who === 'agent' ? 'Agent' : e.who === 'you' ? 'You' : e.who === 'github' ? 'GitHub' : 'mute')}</span>
           <span class="what">${esc(e.text)}${e.label && ss.length > 1 ? ` <small>· ${esc(e.label)}</small>` : ''}</span></div>`).join('') : '<p class="note">Nothing yet.</p>'}</div></div>`}
-    </div></div></div>`;
+    </div></div></div>${bar}`;
+}
+
+// The line that tells an agent what to do next (POST …/send: typed in, or queued until its turn
+// ends). On a wide screen it ends the project's strip. On a phone (asked for on 2026-12-21:
+// typing into Claude Code there was very hard) it is a bar at the bottom, of the project's page
+// and under an agent's terminal: outside what scrolls, so it stays above the tabs, and it is
+// what the keyboard opens for. Its field is 16 px there, as iOS zooms into a smaller one.
+const tellTo = new Map();  // project id -> the session picked in its line's menu
+function tellForm(target, agents, bar, pid = '') {
+  const queued = target.state !== 'working' ? '' : bar ? ' (queued)' : ' (queued until its current step ends)';
+  return `<form class="tell1${bar ? ' tellbar' : ''}" data-form="send" data-sid="${esc(target.id)}" data-pid="${esc(pid)}" data-key="${bar ? 'nextbar' : 'next'}-${esc(pid || target.id)}">
+      ${agents.length > 1 ? `<select data-change="send-target" data-value="${esc(target.id)}" aria-label="Which session">${agents.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select>` : ''}
+      <input name="text" autocomplete="off" enterkeyhint="send" aria-label="Tell it what to do next" placeholder="Tell it what to do next${queued}">
+      <button class="btn small">Send</button></form>`;
 }
 
 async function loadLog(pid, force = false) {
@@ -1430,7 +1443,12 @@ async function loadLog(pid, force = false) {
 function termView(sid) {
   const s = sess(sid);
   if (!s) return `<div class="page"><p class="empty">This session has ended. <a href="#/projects">All projects</a></p></div>`;
-  return `<div class="tview">${termPane(s)}</div>`;
+  // On a phone, an agent's terminal ends with the bar that tells it what to do next (tellForm),
+  // except while it asks a question, a permission or a plan: its own bar answers that, and the
+  // server refuses text meanwhile.
+  const asks = s.state === 'needs' && s.need && !['attention', 'error'].includes(s.need.kind);
+  const bar = !wide.matches && s.agent && !asks ? tellForm(s, [s], true) : '';
+  return `<div class="tview">${termPane(s)}${bar}</div>`;
 }
 
 function termPane(s, embedded = false) {
@@ -1504,7 +1522,7 @@ function mountTerm(slot, sid) {
   }
   requestAnimationFrame(() => {
     fitTerm(t);
-    if ((fresh || !inPage) && !document.activeElement?.closest('input, textarea, select, dialog')) {
+    if ((fresh || !inPage) && !document.activeElement?.closest('input, textarea, select, dialog, .tellbar')) {
       if (inPage) t.term.textarea?.focus({ preventScroll: true }); else t.term.focus();
     }
   });
@@ -2550,6 +2568,7 @@ document.addEventListener('change', e => {
     const form = el.closest('form');
     form.dataset.sid = el.value;
     el.dataset.value = el.value;
+    if (form.dataset.pid) tellTo.set(form.dataset.pid, el.value);  // the next render keeps it
   }
 });
 

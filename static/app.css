@@ -331,6 +331,12 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .tell1 input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line2); border-radius: 7px; padding: 5px 10px; color: var(--fg); }
 .tell1 input:focus { outline: 2px solid var(--work); outline-offset: -1px; border-color: transparent; }
 .tell1 select { background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; padding: 4px 8px; max-width: 180px; color: var(--fg); }
+/* A phone's line (tellForm): the last thing in #view, under the page or the terminal, which
+   scroll above it; #view's padding keeps it over the tabs. 16 px, or iOS zooms in on it. */
+.tellbar { flex: none; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--line); }
+.tellbar input { font-size: 16px; padding: 8px 12px; min-height: 40px; }
+.tellbar select { max-width: 110px; min-height: 40px; }
+.tellbar .btn.small { min-height: 40px; }
 .todo { display: flex; gap: 10px; align-items: baseline; }
 .todo .st { width: 50px; flex: none; font-size: 12px; font-weight: 600; }
 .switch { display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 13px; cursor: pointer; }
@@ -444,7 +450,9 @@ dialog pre.code { max-height: 60vh; }
   #nav a { font-size: 13px; padding: 8px 9px; min-height: 44px; }
   /* Five tabs fit a 390 px phone without the plain totals; the Inbox's badge and +n stay. */
   @media (max-width: 440px) { #nav .count:not(#n-review) { display: none; } }
-  #view { padding-bottom: 58px; }
+  /* The tabs' height: 44 px links, 4 px above and below, the border, and the home indicator's
+     area on an iPhone; the phone's tell bar (tellForm) sits right on them. */
+  #view { padding-bottom: calc(53px + env(safe-area-inset-bottom, 0px)); }
   .page { padding: 16px 14px 40px; }
   .inbox .list { flex: 1 1 auto; max-width: none; border-right: 0; }
   .inbox .detail { display: none; padding: 16px 16px 40px; }
