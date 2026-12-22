@@ -567,6 +567,7 @@ def last_assistant_text(path: str, limit: int = 384 * 1024) -> str:
 
 class Session:
     all: ClassVar[dict[str, "Session"]] = {}
+    last_id: ClassVar[int] = 0  # the newest id given, as a number (spawn)
 
     def __init__(self, sid: str, meta: dict[str, Any]) -> None:
         self.id = sid
@@ -670,9 +671,12 @@ class Session:
                     meta: dict[str, Any] | None = None) -> "Session":
         """A new shell; or, with `sid` and `meta`, one brought back under its old id (restore_session)."""
         if not sid:
-            sid = format(int(now() * 1000), "x")
-            while sid in cls.all or sock_path(sid).exists():
-                sid = format(int(sid, 16) + 1, "x")
+            # Never the last one given again: a session starting has no socket or entry yet, and two
+            # started within a millisecond would take the same.
+            n = max(int(now() * 1000), cls.last_id + 1)
+            while format(n, "x") in cls.all or sock_path(format(n, "x")).exists():
+                n += 1
+            cls.last_id, sid = n, format(n, "x")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("CLAUDE", "MUTE_")) and k not in ("TMUX", "TMUX_PANE")}
         env.update(TERM="xterm-256color", COLORTERM="truecolor", MUTE_SESSION=sid,
