@@ -514,6 +514,7 @@ function render() {
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   const desk = wide.matches;
+  applyLook();
   document.body.classList.toggle('side-hidden', desk && panelHidden());
   document.body.style.setProperty('--side-w', `${sideWidth}px`);
   const shown = SIDES.includes(side) || plug(side)?.side?.view ? side : 'explorer';
@@ -554,6 +555,7 @@ function render() {
   if (desk) patch($('#status'), statusBar());
   $('#new-shell').title = `New shell ${hereText()} (Alt+Shift+T)`;
   if (notesOpen) renderNotes();
+  if (settingsOpen) renderSettings();
   afterRender(decisions.length);
 }
 
@@ -1942,7 +1944,9 @@ function fileLang(path, text) {
 // A click on a line's number puts it in the address, to come back to or to send.
 document.addEventListener('click', e => {
   const row = e.target.closest?.('.fl'), body = row?.closest('.fbody');
-  if (!body || e.clientX - body.getBoundingClientRect().left > 58 || String(getSelection())) return;
+  if (!body || String(getSelection())) return;
+  const n = getComputedStyle(row, '::before');  // its number: as wide as the text size makes it
+  if (e.clientX - body.getBoundingClientRect().left > parseFloat(n.width) + parseFloat(n.paddingRight)) return;
   body._line = row.dataset.n === route.line ? '' : row.dataset.n;  // it is on screen: marked, not moved
   body.querySelector('.fl.on')?.classList.remove('on');
   if (body._line) row.classList.add('on');
@@ -2101,10 +2105,6 @@ let activeTerm = null;
 const isMac = /Mac/.test(navigator.platform);
 const HAS_PRIMARY = /Linux|BSD/.test(navigator.platform) && !/Android/.test(navigator.userAgent);
 
-function fontSize() {
-  return Number(pref('fontSize', 0)) || (wide.matches ? 13 : 11);  // no control sets it: PATCH /api/prefs {fontSize}
-}
-
 function mountTerm(slot, sid) {
   let t = terms.get(sid);
   if (!t) {
@@ -2125,7 +2125,7 @@ function mountTerm(slot, sid) {
   }
   requestAnimationFrame(() => {
     fitTerm(t);
-    if ((fresh || !inPage) && !document.activeElement?.closest('input, textarea, select, dialog, .tellbar')) {
+    if ((fresh || !inPage) && !document.activeElement?.closest('input, textarea, select, dialog, .tellbar, #settings')) {
       if (inPage) t.term.textarea?.focus({ preventScroll: true }); else t.term.focus();
     }
   });
@@ -2138,8 +2138,7 @@ function fitTerm(t) {
 
 function openTerm(t) {
   t.term = new Terminal({
-    cursorBlink: true, macOptionIsMeta: true, scrollback: 10000, fontSize: fontSize(),
-    fontFamily: 'Menlo, "SF Mono", Monaco, "DejaVu Sans Mono", monospace',
+    ...termLook(), macOptionIsMeta: true, scrollback: 10000,
     theme: { background: '#000000', foreground: '#D5D9DF' },
     allowProposedApi: true,  // term.unicode, for the Unicode 11 addon
   });
@@ -2166,9 +2165,9 @@ function openTerm(t) {
   t.term.onData(d => { if (!(t.replaying && TERM_REPLY.test(d))) sendBytes(t, new TextEncoder().encode(d)); });
   t.term.onBinary(d => sendBytes(t, Uint8Array.from(d, c => c.charCodeAt(0))));
   t.term.onResize(({ cols, rows }) => sendResize(t, cols, rows));
-  // Copy on select, as in webterm: on mouseup, while the browser still counts the click.
+  // Copy on select, as in webterm (the settings can turn it off): on mouseup, while the browser still counts the click.
   t.pane.addEventListener('mousedown', e => {
-    if (e.button !== 0 || e.target.closest('.tfind')) return;
+    if (e.button !== 0 || !pref('copySelect', true) || e.target.closest('.tfind')) return;
     document.addEventListener('mouseup', () => { if (t.term?.hasSelection()) copyText(t, t.term.getSelection()); }, { once: true });
   }, true);
   t.pane.addEventListener('pointerdown', () => markSeen(t.sid), true);  // a click in it: its turn is seen
@@ -2377,6 +2376,7 @@ function toggleNotes() {
 }
 
 function openNotes() {
+  closeSettings();
   notesOpen = true;
   $('#notes').hidden = false;
   $('#bell').setAttribute('aria-expanded', 'true');
@@ -2433,6 +2433,134 @@ function renderNotes() {
       ${btn('notes-all-read', 'Mark all read', {}, 'small ghost')}${btn('notes-clear', 'Clear read', {}, 'small ghost')}</div>
     ${pushSwitch()}
     <ul>${items || '<li class="empty">Nothing yet. Agents post here with <code>mute-notify</code>; CI and review changes and your ntfy topic land here too.</li>'}</ul>`);
+}
+
+// ---------------------------------------------------------------- settings (the gear)
+
+// How the page looks and behaves, in a pop-up beside the gear at the bottom of the activity bar
+// (asked for on 2026-12-22); on a phone, the gear is in the top bar. Kept by the server like the
+// rest (`prefs`), so the same in every browser, except that wide screens and phones each have
+// their own text sizes: the pop-up sets those of the screen it is on. A key is only kept while it
+// isn't the default. Everything applies at once, to open terminals too (`applyLook`).
+const SIZES = {  // default on a wide screen, on a phone, smallest, largest
+  fontSize: [13, 11, 6, 40], codeSize: [12.5, 12, 6, 40], treeSize: [14.5, 14, 10, 24],
+};
+const LOOK_KEYS = ['font', 'cursor', 'cursorBlink', 'copySelect', 'wrapCode'];
+const MONO = 'Menlo, "SF Mono", Monaco, "DejaVu Sans Mono", "Liberation Mono", monospace';  // --mono in app.css
+const CURSORS = [['block', 'Block'], ['bar', 'Bar'], ['underline', 'Underline']];
+const sizeKey = k => wide.matches ? k : `${k}.phone`;
+const sizeDflt = k => SIZES[k][wide.matches ? 0 : 1];
+const clampSize = (k, n) => Math.min(SIZES[k][3], Math.max(SIZES[k][2], Math.round(n * 2) / 2));
+function sizeOf(k) {
+  const n = Number(pref(sizeKey(k), 0));
+  return n ? clampSize(k, n) : sizeDflt(k);
+}
+const fontName = () => String(pref('font', '')).replace(/["\\\x00-\x1f]/g, '').trim().slice(0, 60);
+const monoFont = () => `${fontName() ? `"${fontName()}", ` : ''}${MONO}`;
+const termLook = () => ({
+  fontSize: sizeOf('fontSize'), fontFamily: monoFont(), cursorBlink: !!pref('cursorBlink', true),
+  cursorStyle: CURSORS.some(([k]) => k === pref('cursor')) ? pref('cursor') : 'block',
+});
+
+let lookNow = '';
+function applyLook() {
+  const look = termLook(), wrap = !!pref('wrapCode', false), code = sizeOf('codeSize'), tree = sizeOf('treeSize');
+  const now = JSON.stringify([look, wrap, code, tree]);
+  if (now === lookNow) return;
+  lookNow = now;
+  // The file on screen keeps the line at its top.
+  const body = view.querySelector('.fbody'), at = body?.getBoundingClientRect();
+  const top = body?.scrollTop > 0 ? document.elementFromPoint(at.left + 90, at.top + 4)?.closest('.fl') : null;
+  const root = document.documentElement.style;
+  root.setProperty('--mono', look.fontFamily);
+  root.setProperty('--code', `${code}px`);
+  root.setProperty('--tree', `${tree}px`);
+  document.body.classList.toggle('wrap-code', wrap);
+  if (top) body.scrollTop += top.getBoundingClientRect().top - at.top;
+  for (const t of terms.values()) {
+    if (!t.term) continue;
+    Object.assign(t.term.options, look);
+    if (t.pane.isConnected) fitTerm(t);
+  }
+}
+
+function setLook(k, value, dflt) {
+  setPref(k, value === dflt ? null : value);
+  render();
+}
+
+// The fonts to offer: those of a list that this computer has. A page can't ask which are
+// installed, but text in one that isn't takes the next font's width.
+const FONTS = ['Andale Mono', 'Anonymous Pro', 'Berkeley Mono', 'Cascadia Code', 'Cascadia Mono', 'Comic Mono', 'Commit Mono', 'Consolas', 'Courier New',
+  'DejaVu Sans Mono', 'Fira Code', 'Fira Mono', 'FiraCode Nerd Font', 'Geist Mono', 'Hack', 'Hack Nerd Font', 'IBM Plex Mono', 'Inconsolata', 'Iosevka',
+  'JetBrains Mono', 'JetBrainsMono Nerd Font', 'Liberation Mono', 'Menlo', 'MesloLGS NF', 'Monaco', 'MonoLisa', 'Noto Sans Mono', 'PT Mono', 'Roboto Mono',
+  'SF Mono', 'Source Code Pro', 'Ubuntu Mono', 'Ubuntu Sans Mono', 'Victor Mono'];
+function hasFont(name) {
+  const c = hasFont.canvas ||= document.createElement('canvas').getContext('2d');
+  const width = font => { c.font = `72px ${font}`; return c.measureText('mmmmMMWWiill10').width; };
+  return ['serif', 'sans-serif'].every(other => width(`"${name}", ${other}`) !== width(other));
+}
+let fontsHere = null, otherFont = false;
+
+let settingsOpen = false;
+
+function openSettings() {
+  closeNotes();
+  settingsOpen = true;
+  otherFont = false;
+  fontsHere = FONTS.filter(hasFont);
+  for (const b of $$('[data-act="settings"]')) b.setAttribute('aria-expanded', 'true');
+  $('#settings').hidden = false;
+  renderSettings();
+  $('#settings').focus({ preventScroll: true });
+}
+
+// The focus goes back to the terminal on screen, unless a click has just put it elsewhere.
+function closeSettings(refocus = false) {
+  if (!settingsOpen) return;
+  settingsOpen = false;
+  $('#settings').hidden = true;
+  $('#settings').replaceChildren();
+  for (const b of $$('[data-act="settings"]')) b.setAttribute('aria-expanded', 'false');
+  if (refocus && activeTerm) terms.get(activeTerm)?.term?.focus();
+}
+
+function renderSettings() {
+  const row = (label, control, note = '', key = '') => `<div class="srow1"${key ? ` data-key="set-${key}"` : ''}><span>${label}${note ? `<small>${note}</small>` : ''}</span>${control}</div>`;
+  const size = (k, label, note) => {
+    const n = sizeOf(k), d = sizeDflt(k), what = esc(label);
+    return row(what, `<span class="step">${n === d ? '' : `<button type="button" class="ib" data-act="size" data-k="${k}" data-to="${d}" title="Back to ${d}" aria-label="${what}: back to ${d}">↺</button>`}
+      <button type="button" class="btn small" data-act="size" data-k="${k}" data-by="-1" aria-label="${what}: smaller" ${n <= SIZES[k][2] ? 'disabled' : ''}>−</button><input
+        type="number" data-change="size" data-k="${k}" value="${n}" min="${SIZES[k][2]}" max="${SIZES[k][3]}" step="0.5" aria-label="${what}: size"><button type="button" class="btn small" data-act="size" data-k="${k}" data-by="1" aria-label="${what}: larger" ${n >= SIZES[k][3] ? 'disabled' : ''}>+</button></span>`, note, k);
+  };
+  const tick = (k, label, dflt, note) => row(`<label for="set-${k}">${esc(label)}</label>`, `<input type="checkbox" id="set-${k}" data-change="look" data-k="${k}" data-dflt="${dflt}" ${pref(k, dflt) ? 'checked' : ''}>`, note);
+  const font = fontName(), names = [...new Set([...(font ? [font] : []), ...fontsHere])].sort((a, b) => a.localeCompare(b));
+  const cursor = termLook().cursorStyle;
+  const changed = LOOK_KEYS.some(k => pref(k) != null) || Object.keys(SIZES).some(k => sizeOf(k) !== sizeDflt(k));
+  const el = $('#settings');
+  patch(el, `<div class="nhead"><b>Settings</b><span class="muted small">the same in every browser</span><span class="spacer"></span><button type="button" class="ib" data-act="settings" title="Close (Escape)" aria-label="Close">×</button></div>
+    <h3>Text size <small>${wide.matches ? 'on wide screens; a phone has its own' : 'on phones; wide screens have their own'}</small></h3>
+    ${size('fontSize', 'Terminals')}
+    ${size('codeSize', 'Files and diffs')}
+    ${size('treeSize', wide.matches ? 'Explorer and Files' : 'Projects and Files')}
+    <h3>Terminals and files</h3>
+    ${row('Font', otherFont ? `<input data-key="font-other" data-change="font" value="${esc(font)}" placeholder="Its name, as installed" maxlength="60" spellcheck="false" autocomplete="off" aria-label="Font">`
+      : `<select data-key="font-pick" data-change="font" data-value="${esc(font)}" aria-label="Font"><option value="">Default</option>${names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}<option value="+">Another…</option></select>`,
+      font && !hasFont(font) ? 'not on this computer: the default shows' : '')}
+    ${row('Cursor', `<span class="seg" role="group" aria-label="Cursor">${CURSORS.map(([k, label]) => `<button type="button" data-act="cursor" data-to="${k}" aria-pressed="${k === cursor}">${label}</button>`).join('')}</span>`)}
+    ${tick('cursorBlink', 'Blinking cursor', true)}
+    ${tick('copySelect', 'Copy what you select in a terminal', true)}
+    ${wide.matches ? tick('wrapCode', 'Wrap long lines in files and diffs', false) : ''}
+    <h3>mute</h3>
+    ${pushSwitch()}
+    ${row(`This computer: ${esc(myName())}`, btn('rename-here', 'Rename…', {}, 'small'))}
+    <div class="sfoot">${wide.matches ? btn('help', 'Keyboard shortcuts', {}, 'small ghost') : ''}<span class="spacer"></span>${changed ? btn('look-reset', 'Back to defaults', {}, 'small') : ''}</div>`);
+  // What was typed or ticked wins over the attributes just written: say it again.
+  for (const i of $$('input, select', el)) {
+    if (i.type === 'checkbox') i.checked = i.hasAttribute('checked');
+    else if (i.dataset.value !== undefined) i.value = i.dataset.value;
+    else if (i !== document.activeElement) i.value = i.getAttribute('value');
+  }
 }
 
 // ---------------------------------------------------------------- dialogs
@@ -3008,7 +3136,7 @@ function jumpCommands() {
       cmd(`New sub-project in ${p.name}…`, 'new-project', { parent: p.id }, 'folder'), cmd(`Settings of ${p.name}…`, 'project-settings', { pid: p.id }),
     ]),
     cmd('Files', 'files', {}, 'folder', 'the project\'s, in the side panel'), cmd('Next session that needs you', 'next'), cmd('Notifications', 'bell'), cmd('Side panel on or off', 'toggle-side'),
-    cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), cmd('Keyboard shortcuts', 'help'),
+    cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), cmd('Settings', 'settings', {}, '', 'text sizes, font, cursor…'), cmd('Keyboard shortcuts', 'help'),
   ];
 }
 
@@ -3083,7 +3211,7 @@ function openJump() {
 function helpDialog() {
   const rows = [
     ['g i / g p / g f', 'Inbox / Projects / Files'],
-    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session, a project or a file, or run a command'], ['Escape', 'From a file, back to where it was opened'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'],
+    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session, a project or a file, or run a command'], ['Escape', 'From a file, back to where it was opened'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'], [',', 'Settings: text sizes, font, cursor…'],
     ['j / k', 'Next / previous item in the inbox'], ['a / ⇧A / d', 'Allow / always allow / deny'], ['1 – 9', 'Pick an answer'],
     ['s', 'Snooze 10 minutes'], ['e', 'Mark a finished turn seen'], ['o', 'Open its terminal'], ['r', 'Write a reply'], ['F2 or double-click', 'Rename a project or session in the side panel'],
     ['Alt ⇧ J', 'Next session that needs you, or has finished'], ['Alt ⇧ K', 'Jump, from a terminal too'],
@@ -3278,7 +3406,21 @@ const ACTIONS = {
   'note-read': d => act(api('PATCH', '/api/notifications', { read: true, ids: [d.id] })),  // a failure says so
   'notes-all-read': () => act(api('PATCH', '/api/notifications', { read: true, ids: 'all' })),
   'notes-clear': () => act(api('PATCH', '/api/notifications', { clear: true })),
-  'help': () => helpDialog(),
+  'help': () => { closeSettings(); helpDialog(); },
+  'settings': () => { if (settingsOpen) closeSettings(true); else openSettings(); },
+  'size': d => {
+    const n = d.to ? Number(d.to) : clampSize(d.k, sizeOf(d.k) + Number(d.by));
+    const field = $(`#settings input[data-k="${d.k}"]`);
+    if (field) field.value = n;  // it may still have the focus, and so what was typed
+    setLook(sizeKey(d.k), n, sizeDflt(d.k));
+  },
+  'cursor': d => setLook('cursor', d.to, 'block'),
+  // This kind of screen's sizes only: the other's are not on show here.
+  'look-reset': () => {
+    for (const k of [...LOOK_KEYS, ...Object.keys(SIZES).map(sizeKey)]) if (pref(k) != null) setPref(k, null);
+    otherFont = false;
+    render();
+  },
   'find': () => { const t = terms.get(activeTerm); if (t?.term) openFind(t); },
   'unqueue': d => act(api('PATCH', `/api/sessions/${d.sid}`, { unqueue: d.text }), 'Taken back'),
   'detach': d => { attached.set(d.sid, (attached.get(d.sid) || []).filter((_, i) => i !== Number(d.i))); render(); },
@@ -3298,6 +3440,7 @@ document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   // A menu closes on a click outside it, and after one of its items is chosen.
   if (menu && (!e.target.closest('.menu') || el)) closeMenu();
+  if (settingsOpen && !e.target.closest('#settings, [data-act="settings"]')) closeSettings();
   if (!el) {
     if (notesOpen && !e.target.closest('#notes, #bell')) closeNotes();
     return;
@@ -3341,6 +3484,16 @@ document.addEventListener('change', e => {
     render();
     act(api('PATCH', '/api/notifications', { push: on }), on ? 'Pushing unread notes to your phone' : 'Not pushing to your phone')
       .then(r => { S.push = r?.push || { ...S.push, on: !on }; render(); });  // refused: as it was
+  }
+  if (el.dataset.change === 'size') {
+    const n = clampSize(el.dataset.k, Number(el.value) || sizeDflt(el.dataset.k));
+    el.value = n;
+    setLook(sizeKey(el.dataset.k), n, sizeDflt(el.dataset.k));
+  }
+  if (el.dataset.change === 'look') setLook(el.dataset.k, el.checked, el.dataset.dflt === 'true');
+  if (el.dataset.change === 'font' && settingsOpen) {
+    otherFont = el.value === '+';
+    if (otherFont) { renderSettings(); $('#settings [data-key="font-other"]').select(); } else setLook('font', el.value.trim(), '');
   }
   if (el.dataset.change === 'wake') act(api('PATCH', `/api/projects/${el.dataset.pid}`, { wake: el.checked }), el.checked ? 'Will wake the agent' : 'Will not wake the agent');
   if (el.dataset.change === 'send-target') {
@@ -3785,6 +3938,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' && notesOpen) { closeNotes(); return; }
+  if (e.key === 'Escape' && settingsOpen && !dlg.open) { closeSettings(true); return; }
   if (e.key === 'Escape' && route.name === 'file' && !inTerm && !dlg.open && !e.target.closest?.('input, textarea, select')) { go(fileBack(route.id).href); return; }
   if (inTerm || dlg.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const k = e.key;
@@ -3802,6 +3956,7 @@ document.addEventListener('keydown', e => {
   if (k === '/') { openJump(); return done(); }
   if (k === 'n') { newSessionDialog(here()); return done(); }
   if (k === 'b') { toggleNotes(); return done(); }
+  if (k === ',') { ACTIONS.settings(); return done(); }
   if (route.name !== 'inbox') return;
   const { decisions, review } = inbox();
   const items = [...decisions, ...review];

@@ -10,6 +10,7 @@
   --bad: #FF8A80; --bad-bg: #3A1614;
   --worktree: #E8D06A;  /* a worktree's "worktree of …": yellow, not the needs-you amber */
   --mono: Menlo, "SF Mono", Monaco, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --code: 12.5px; --tree: 14.5px;  /* files and diffs, the side panel's lists: these and --mono follow the settings (applyLook) */
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --top: 40px; --status: 24px; --side-w: 300px; --act: 48px;
   --bar: #0A0C0F;
@@ -126,7 +127,7 @@ body.dragging .tsub.empty-zone { display: flex; }
 .drop-after { box-shadow: inset 0 -2px 0 var(--work); }
 body.dragging .trow:hover { background-color: transparent; }
 .page.tree-page { padding: 0 0 40px; }
-.tree-page .trow { height: 40px; font-size: 14px; }
+.tree-page .trow { height: calc(var(--tree) + 26px); font-size: var(--tree); }
 .tree-page .sidehead { position: static; }
 .inpath { margin-bottom: -4px; }
 .brand { font-weight: 700; color: var(--fg); letter-spacing: .02em; }
@@ -386,9 +387,9 @@ form.fileover { border-radius: 7px; }
 .chc { flex: none; font-variant-numeric: tabular-nums; }
 .diff { background: #000; border: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-bottom: 8px; max-height: 60vh; overflow: auto; }
 .diff .note { padding: 8px 12px; margin: 0; }
-.dls { font: 12px/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 4px 0; tab-size: 4; }
+.dls { font: calc(var(--code) - .5px)/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 4px 0; tab-size: 4; }
 .dl { white-space: pre; padding-right: 12px; }
-.dl i { display: inline-block; width: 46px; margin-right: 10px; padding-right: 6px; text-align: right; font-style: normal; color: #6B7280; user-select: none; }
+.dl i { display: inline-block; width: 3.85em; margin-right: 10px; padding-right: 6px; text-align: right; font-style: normal; color: #6B7280; user-select: none; }
 .dl.add { background: #0F2A18; } .dl.del { background: #331614; }
 .dl.hunk { color: var(--muted); background: var(--panel); }
 
@@ -594,7 +595,7 @@ dialog pre.code { max-height: 60vh; }
 
 /* A roomier Explorer on wide screens (asked for on 2026-12-17: it felt cramped): larger text and
    icons, taller rows, wider indents. The phone's Projects page (.tree-page) is roomy already. */
-#side .trow { height: 32px; gap: 3px; font-size: 14.5px; padding: 0 10px 0 calc(8px + var(--d) * 18px);
+#side .trow { height: calc(var(--tree) + 17.5px); gap: 3px; font-size: var(--tree); padding: 0 10px 0 calc(8px + var(--d) * 18px);
   background-image: repeating-linear-gradient(to right, transparent 0 15px, #2E353F 15px 16px);
   background-size: calc(var(--d) * 18px) 100%; background-position: 8px 0; }
 #side .trow .tl { gap: 8px; }
@@ -606,7 +607,7 @@ dialog pre.code { max-height: 60vh; }
 #side .trow .kico.shell svg { width: 16px; height: 16px; }
 #side .trow .kico.agent svg { width: 14px; height: 14px; }
 #side .trow .kico .sdot { width: 7px; height: 7px; right: -2px; bottom: -1px; }
-#side .trow .age { font-size: 12.5px; margin-left: 8px; }
+#side .trow .age { font-size: calc(var(--tree) - 2px); margin-left: 8px; }
 #side .trow .badge { font-size: 12px; line-height: 18px; }
 #side .trow input.rename { height: 26px; }
 #side .tsec { height: 34px; margin-top: 10px; padding: 0 16px; font-size: 12px; }
@@ -638,9 +639,9 @@ dialog pre.code { max-height: 60vh; }
 .fname { min-width: 0; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); }
 .fnote { margin: 0; padding: 14px 18px; }
 .fbody { flex: 1; min-height: 0; overflow: auto; background: #000; outline: none; }
-.fls { font: 12.5px/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 6px 0 40vh; tab-size: 4; }
+.fls { font: var(--code)/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 6px 0 40vh; tab-size: 4; }
 .fl { white-space: pre; padding-right: 16px; min-height: 1.5em; }
-.fl::before { content: attr(data-n); position: sticky; left: 0; display: inline-block; width: 58px; margin-right: 12px; padding-right: 10px; text-align: right; background: #000; color: #6B7280; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.fl::before { content: attr(data-n); position: sticky; left: 0; display: inline-block; width: 4.65em; margin-right: 12px; padding-right: 10px; text-align: right; background: #000; color: #6B7280; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .fl:hover::before { color: var(--soft); }
 .fl.on, .fl.on::before { background: #2A2410; }
 .fl.on::before { color: var(--needs); }
@@ -664,7 +665,56 @@ dialog pre.code { max-height: 60vh; }
   .fname { flex: 1 1 100%; order: 1; }
   .ffacts { flex: 1 1 100%; order: 2; }
   /* No sideways scroll to read a line: it wraps, beside its number. */
-  .fls { min-width: 0; font-size: 12px; }
-  .fl { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 10px 0 48px; }
-  .fl::before { position: absolute; left: 0; width: 40px; margin: 0; padding-right: 6px; }
+  .fls { min-width: 0; }
+  .fl { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 10px 0 calc(3.35em + 8px); }
+  .fl::before { position: absolute; left: 0; width: 3.35em; margin: 0; padding-right: 6px; }
+}
+/* The same on a wide screen, for diffs too, when the settings say to wrap. */
+@media (min-width: 761px) {
+  .wrap-code .fls, .wrap-code .dls { min-width: 0; }
+  .wrap-code .fl, .wrap-code .dl { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wrap-code .fl { padding-left: calc(4.65em + 22px); }
+  .wrap-code .fl::before { position: absolute; margin: 0; }
+  .wrap-code .dl { padding-left: calc(3.85em + 10px); }
+  .wrap-code .dl i { position: absolute; left: 0; margin: 0; }
+}
+
+/* ---------- settings (asked for on 2026-12-22): beside the gear, at the bottom left; under the
+   top bar on a phone. */
+#activity button[aria-expanded="true"] { color: var(--fg); }
+#activity button:last-child { margin-bottom: 4px; }
+.settings { position: fixed; left: calc(var(--act) + 6px); bottom: calc(var(--status) + 6px); width: min(390px, calc(100vw - 24px)); max-height: calc(100vh - var(--top) - var(--status) - 12px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, .55); z-index: 8; outline: none; font-size: 13px; }
+.settings .nhead { display: flex; gap: 10px; align-items: center; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.settings .nhead b { font-size: 14px; }
+.settings .nhead .ib { font-size: 18px; }
+.settings h3 { margin: 14px 16px 4px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.settings h3 small { font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 6px; }
+.srow1 { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; padding: 2px 16px; }
+.srow1 > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.srow1 label { cursor: pointer; }
+.srow1 small { display: block; color: var(--muted); font-size: 12px; }
+.srow1 input[type=checkbox] { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--needs); cursor: pointer; }
+.srow1 select, .srow1 input:not([type=checkbox]) { height: 28px; padding: 0 8px; background: var(--bg); border: 1px solid var(--line2); border-radius: 7px; color: var(--fg); }
+.srow1 select, .srow1 input[data-change=font] { width: 190px; flex: none; }
+.settings .step { flex: none; display: flex; align-items: center; gap: 4px; }
+.settings .step .btn { width: 30px; justify-content: center; padding: 0; font-size: 15px; }
+.settings .step input { width: 50px; padding: 0; text-align: center; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.settings .step input::-webkit-inner-spin-button, .settings .step input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.seg { flex: none; display: flex; border: 1px solid var(--line2); border-radius: 7px; overflow: hidden; }
+.seg button { height: 26px; padding: 0 10px; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--line2); }
+.seg button:hover { color: var(--fg); }
+.seg button[aria-pressed=true] { background: var(--line); color: var(--fg); }
+.settings :is(.seg button, .btn, .ib, input, select):focus-visible { outline: 2px solid var(--work); outline-offset: -1px; }
+.settings .npush { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; justify-content: space-between; min-height: 36px; padding: 4px 16px; }
+.settings .npush .switch { flex: 1 0 100%; flex-direction: row-reverse; justify-content: space-between; color: inherit; }
+.settings .npush .switch input { width: 17px; height: 17px; margin: 0; }
+.settings .npush .small { font-size: 12px; margin-top: -4px; }
+.settings .sfoot { display: flex; align-items: center; min-height: 48px; margin-top: 8px; padding: 6px 16px 6px 6px; border-top: 1px solid var(--line); }
+@media (max-width: 760px) {
+  .settings { left: auto; right: 12px; bottom: auto; top: calc(var(--top) + 6px); max-height: calc(100dvh - var(--top) - 70px - env(safe-area-inset-bottom, 0px)); }
+  .srow1, .settings .npush { min-height: 44px; }
+  .settings .step .btn { width: 40px; min-height: 36px; }
+  .srow1 select, .srow1 input:not([type=checkbox]) { height: 36px; font-size: 16px; }  /* iOS zooms into a smaller field */
+  .seg button { height: 34px; }
 }

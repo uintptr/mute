@@ -90,7 +90,19 @@ On a phone, mute opens on the Inbox, and the bottom bar has Inbox, Projects (the
 
 The button's tooltip says where. The side panels' terminal icons, the project page's New shell and the Explorer's "New shell here" do the same. The ▾ next to it (or `n`) opens the full New session dialog, filled in for the same place: for Claude, a first prompt, or an earlier conversation.
 
-Drag the side panel's edge to resize it (double-click the edge for the usual width). Alt ⇧ F (anywhere but a text box), or the bottom icon of the activity bar, hides it.
+Drag the side panel's edge to resize it (double-click the edge for the usual width). Alt ⇧ F (anywhere but a text box), or the icon above the gear in the activity bar, hides it.
+
+### Settings
+
+The gear at the bottom of the activity bar (in the top bar on a phone), or `,` outside a terminal, opens them. Each applies at once, to open terminals too:
+- the size of the text in terminals, in files and diffs, and in the Explorer and Files. Wide screens and phones have their own: the pop-up sets those of the screen you are on. Click − or +, or type a size; ↺ puts back the usual one;
+- the font of terminals, files and diffs: the list has the ones found on the computer you browse from, and Another… takes any name. A computer without it shows the default;
+- the cursor's shape in terminals, and whether it blinks (a program can choose its own);
+- whether selecting text in a terminal copies it;
+- whether long lines wrap in files and diffs. On a phone, files always do;
+- Push to my phone (the same switch as in the bell), and this computer's name.
+
+They are kept by mute, so every browser has them. Back to defaults puts back all but the last two. To make everything larger in one browser only, use its zoom.
 
 mute keeps nothing in your browser: its width, whether it is hidden, which view it shows, the folds, what you have seen in Slack and the VMs table's layout are kept by mute itself (`state/settings.json`), with your sessions and projects. Every browser shows the same, a change in one shows in the others at once, and clearing a browser's data loses nothing.
 
@@ -125,6 +137,7 @@ Right-click a session (long-press on a phone), in the Explorer or in a project p
 | `Alt ⇧ J` | the terminal of the next session that needs you, then of those whose finished turn you haven't seen |
 | `Alt ⇧ F` | the side panel, on or off |
 | `b` | the notifications |
+| `,` | the settings |
 | `j`, `k` | the next or previous item in the Inbox |
 | `a`, `⇧ A`, `d` | allow, always allow, deny |
 | `1` – `9` | pick an answer |
