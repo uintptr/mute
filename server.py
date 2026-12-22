@@ -3430,15 +3430,18 @@ class Remote:
         self.set("connecting", f"ssh {self.ssh}" + (" (logged in with a password)" if self.by_password else ""))
         out = await self.ssh_run(f'D={self.dir}; V={version}\n'
                                  'echo "home=$HOME"; echo "os=$(uname -s)"; echo "arch=$(uname -m)"\n'
-                                 '[ -f "$D/bin/$V/server.py" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo "uv=$("$D/tools/uv" --version 2>/dev/null || echo ?)"\nexit 0', timeout=60)
+                                 '[ -f "$D/bin/$V/server.py" ] && [ ! -L "$D/bin/$V" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo "uv=$("$D/tools/uv" --version 2>/dev/null || echo ?)"\nexit 0', timeout=60)
         self.info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         if not self.info.get("home"):
             raise RuntimeError(f"ssh {self.ssh}: no answer from its shell")
         if self.info.get("bundle") != "1":
             self.set("deploying", f"copying mute ({len(data) // 1024} KB)")
+            # Each older version gives way to a link to this one: the sessions started from it
+            # keep its path for good (MUTE_BIN, PATH, the hooks a running Claude loaded), and
+            # with the folder just deleted, every tool call there said "mute-hook: not found".
             await self.ssh_run(f'D={self.dir}; V={version}; mkdir -p "$D/bin" && chmod 700 "$D" && cd "$D/bin" && '
                                'rm -rf "$V.tmp" && mkdir "$V.tmp" && tar -xzf - -C "$V.tmp" && rm -rf "$V" && mv "$V.tmp" "$V" && '
-                               'for old in */; do [ "$old" = "$V/" ] || rm -rf "$old"; done', data, timeout=300)
+                               'for old in *; do [ "$old" = "$V" ] || { rm -rf "$old" && ln -s "$V" "$old"; } || exit 1; done', data, timeout=300)
         # uv: copied when missing, and again when this one's version changed (asked for on
         # 2026-12-16). A new file in place of the old: the uv running mute there keeps its own,
         # and mute there runs on the new one from its next start.

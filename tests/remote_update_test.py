@@ -1,6 +1,7 @@
 """Another computer follows this one's Claude and uv as they update, without restarting anything
 there: a new Claude is installed beside the old and `claude` points to it, so the next Claude
 started there (in any shell, old ones included) is the new one, while those running keep theirs.
+And mute's own updates leave the sessions there working.
 
     uv run --no-project --with aiohttp python -I tests/remote_update_test.py
 
@@ -11,7 +12,10 @@ the test changes, and a fake Claude download server, so nothing is fetched from 
 - 1.0.1 here: within a ping, 1.0.1 there, in the same shell, mute there not restarted, a Claude
   still running on 1.0.0 kept; 1.0.2: 1.0.0 is removed, the running one goes on;
 - a version that isn't one is refused there;
-- uv there older than here: replaced on the next connection, mute there not restarted.
+- uv there older than here: replaced on the next connection, mute there not restarted;
+- mute updated here (the test runs a copy of it, and changes that): the new version there, and a
+  session from before still reaches it by the paths it started with (mute-hook, mute-notify),
+  also after a second update, and after going back to the first version.
 """
 import asyncio
 import hashlib
@@ -124,10 +128,21 @@ claude_token_file = ""
 claude_downloads = "http://127.0.0.1:{downloads.server_address[1]}"
 ''')
 here_claude("1.0.0")
-proc = subprocess.Popen([str(ROOT / "server.py"), "--port", str(PORT), "--state", str(state), "--config", str(cfg),
-                         "--log", str(tmp / "mute.log")],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                        env={**os.environ, "PATH": f"{here_bin}:{os.environ['PATH']}", "FAKE_SSH_HOME": str(tmp / "far")})
+checkout = tmp / "checkout"  # a copy of what goes over, so the test can change mute
+checkout.mkdir()
+shutil.copy2(ROOT / "server.py", checkout)
+for d in ("bin", "static"):
+    shutil.copytree(ROOT / d, checkout / d)
+
+
+def start_mute():
+    return subprocess.Popen([str(checkout / "server.py"), "--port", str(PORT), "--state", str(state), "--config", str(cfg),
+                             "--log", str(tmp / "mute.log")],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                            env={**os.environ, "PATH": f"{here_bin}:{os.environ['PATH']}", "FAKE_SSH_HOME": str(tmp / "far")})
+
+
+proc = start_mute()
 
 
 def host():
@@ -144,6 +159,34 @@ def alive(pid):
         return True
     except (OSError, ValueError):
         return False
+
+
+def mutes():
+    """The versions of mute there: {name: what it links to, or "" for a folder of its own}."""
+    return {p.name: os.readlink(p) if p.is_symlink() else "" for p in (far / "bin").iterdir()}
+
+
+def update_mute(css):
+    """mute stops here, changes, and starts again; returns the version there once it is back."""
+    global proc
+    proc.terminate()
+    proc.wait(timeout=30)
+    (checkout / "static" / "app.css").write_text(css)
+    proc = start_mute()
+    until("mute starts again", up)
+    until("online after the update", lambda: (x := host()) and x["state"] == "online", timeout=120)
+    return (far / "state" / "version").read_text().strip()
+
+
+def old_paths_work(sid, n):
+    """A session's hook and notes, by the paths it started with, reach mute there."""
+    call("POST", f"/api/sessions/{sid}/send", {"text": f"""clear; printf '{{"hook_event_name":"UserPromptSubmit","prompt":"after {n}","session_id":"c1"}}' | "$MUTE_BIN/mute-hook"; echo "hook $?" """})
+    ok = until(f"its hook after update {n}", lambda: next((s for s in call("GET", "/api/state")["sessions"]
+                                                         if s["id"] == sid and s["last_prompt"] == f"after {n}"), None), timeout=20)
+    until("it settles", lambda: next(s for s in call("GET", "/api/state")["sessions"] if s["id"] == sid)["state"] != "working", timeout=30)
+    call("POST", f"/api/sessions/{sid}/send", {"text": f'mute-notify "note {n}" -t "After {n}"'})
+    note = until(f"its note after update {n}", lambda: any(x["title"] == f"After {n}" for x in call("GET", "/api/state")["notes"]), timeout=20)
+    return bool(ok and note)
 
 
 def versions():
@@ -220,6 +263,23 @@ try:
     log = (tmp / "mute.log").read_text()
     check("the log says so", "uv " in log and "(was 0.0.1)" in log, [x for x in log.splitlines() if "uv " in x][-3:])
     check("its sessions are still there", {sid, held} <= {s["id"] for s in call("GET", "/api/state")["sessions"]})
+
+    # mute itself updates here: the sessions there go on from the paths they started with.
+    css = (checkout / "static" / "app.css").read_text()
+    first = (far / "state" / "version").read_text().strip()
+    check("one version of mute there", mutes() == {first: ""}, mutes())
+    second = update_mute(css + "/* two */\n")
+    check("the new version there, the old one a link to it", second != first and mutes() == {second: "", first: second}, (first, second, mutes()))
+    check("a session from before still reaches mute", old_paths_work(sid, 1), screen(sid))
+    third = update_mute(css + "/* three */\n")
+    check("after a second update, both old ones link to the newest",
+          len({first, second, third}) == 3 and mutes() == {third: "", first: third, second: third}, (first, second, third, mutes()))
+    check("and the session still reaches mute", old_paths_work(sid, 2), screen(sid))
+    back = update_mute(css)
+    check("back to the first version: copied again, not taken for the one it linked to",
+          back == first and mutes() == {first: "", second: first, third: first}
+          and (far / "bin" / first / "static" / "app.css").read_text() == css, (back, mutes()))
+    check("and the session still reaches mute there", old_paths_work(sid, 3), screen(sid))
 finally:
     if added:
         call("DELETE", "/api/hosts/fakebox")  # closes its sessions, stops mute there, deletes its folder
