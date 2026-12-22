@@ -681,7 +681,7 @@ function decisionView(s, compact = false) {
       actions = btn('answer', 'Allow', { sid: s.id, action: 'allow' }, 'primary', 'A')
         + btn('answer', 'Always allow', { sid: s.id, action: 'always' }, '', '⇧A')
         + btn('answer', 'Deny', { sid: s.id, action: 'deny' }, '', 'D');
-      tell = tellForm(s, 'deny-with', 'Or deny and tell it what to do instead', 'e.g. use make clean instead');
+      tell = wordsForm(s, 'deny-with', 'Or deny and tell it what to do instead', 'e.g. use make clean instead');
       break;
     }
     case 'question': {
@@ -699,7 +699,7 @@ function decisionView(s, compact = false) {
         body = `${where}<div class="options">${(q?.options || []).map((o, j) => `<button type="button" class="option" data-act="answer" ${attrs({ sid: s.id, action: 'option', index: j, step: i })}>
           <kbd>${j + 1}</kbd><span><b>${esc(o.label)}</b>${o.description ? `<small>${esc(o.description)}</small>` : ''}</span></button>`).join('')}</div>`;
         actions = btn('answer', 'Dismiss', { sid: s.id, action: 'deny' }, '', 'D');
-        tell = tellForm(s, 'other', 'Or answer in your own words', 'Type an answer', i);
+        tell = wordsForm(s, 'other', 'Or answer in your own words', 'Type an answer', i);
       }
       break;
     }
@@ -707,7 +707,7 @@ function decisionView(s, compact = false) {
       body = `<div class="card"><div class="md">${md(n.plan || '(empty plan)')}</div></div>`;
       actions = btn('answer', 'Approve plan', { sid: s.id, action: 'allow' }, 'primary', 'A')
         + btn('answer', 'Keep planning', { sid: s.id, action: 'deny' }, '', 'D');
-      tell = tellForm(s, 'deny-with', 'Or send it back with a note', 'e.g. split step 3 in two');
+      tell = wordsForm(s, 'deny-with', 'Or send it back with a note', 'e.g. split step 3 in two');
       break;
     case 'error':
       body = n.detail ? `<pre class="code">${esc(n.detail)}</pre>` : '';
@@ -724,7 +724,8 @@ function decisionView(s, compact = false) {
     <div class="actions">${actions}<span class="spacer"></span>${more}</div>${compact ? '' : tell}`;
 }
 
-function tellForm(s, form, label, placeholder, step = null) {
+// An answer in your own words, under a permission, a question or a plan.
+function wordsForm(s, form, label, placeholder, step = null) {
   return `<form class="tell" data-form="${form}" data-sid="${s.id}" data-key="tell-${form}-${s.id}${step === null ? '' : `-${step}`}"${step === null ? '' : ` data-step="${step}"`}>
     <label>${esc(label)}<div class="row"><input name="text" autocomplete="off" placeholder="${esc(placeholder)}"><button class="btn">Send</button></div></label></form>`;
 }
