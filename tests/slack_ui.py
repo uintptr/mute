@@ -133,7 +133,7 @@ with sync_playwright() as pw:
     b = page.locator('#activity [data-side="slack"]')
     b.wait_for(timeout=5000)
     sides = page.evaluate("() => [...document.querySelectorAll('#activity [data-side]')].map(b => b.dataset.side).join(',')")
-    check("activity button added after the VMs", sides == "explorer,vms,slack", sides)
+    check("activity button added after the VMs", sides == "explorer,files,vms,slack", sides)
     page.wait_for_timeout(1500)
     check("what was there before the first look is not new: no badge", badge(page, '#activity [data-side="slack"] [data-badge]') == "")
 

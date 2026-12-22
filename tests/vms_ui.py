@@ -68,8 +68,8 @@ with sync_playwright() as pw:
     page.goto(U + "/#/inbox")
     b = page.locator('#activity [data-side="vms"]')
     b.wait_for(timeout=5000)
-    check("activity button added, under the Explorer (no Inbox or Sessions by state)",
-          page.evaluate("""() => { const bs = [...document.querySelectorAll('#activity [data-side]')].map(b => b.dataset.side); return bs.join(','); }""").startswith("explorer,vms"))
+    check("activity button added, under the Explorer and Files (no Inbox or Sessions by state)",
+          page.evaluate("""() => { const bs = [...document.querySelectorAll('#activity [data-side]')].map(b => b.dataset.side); return bs.join(','); }""").startswith("explorer,files,vms"))
     check("no polling while the VMs are not shown", not polls)
     b.click()
     page.wait_for_selector(".vtable tr.vm", timeout=10000)
@@ -319,7 +319,7 @@ with sync_playwright() as pw:
     page.keyboard.press("?")
     page.wait_for_timeout(300)
     kbds = page.locator("#dlg kbd").all_inner_texts()
-    check("help: no g s or Alt+Shift+S on a wide screen", "g i / g p" in kbds and "Alt ⇧ I / P" in kbds
+    check("help: no g s or Alt+Shift+S on a wide screen", "g i / g p / g f" in kbds and "Alt ⇧ I / P" in kbds
           and not any(k.endswith("g s") or k.endswith("/ S") for k in kbds), kbds)
     page.keyboard.press("Escape")
     # The broken plugin's note

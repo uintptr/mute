@@ -615,3 +615,56 @@ dialog pre.code { max-height: 60vh; }
 #side .tsub { height: 26px; padding: 0 16px; font-size: 12px; }
 #side .sidehead { height: 42px; padding-left: 16px; font-size: 12px; }
 #side .tree .empty { padding: 6px 16px; font-size: 14px; }
+
+/* ---------- files (asked for on 2026-12-22): the tree in the side panel (a page on a phone), and a
+   file to read in the main area, coloured by highlight.js in the page's own colours. */
+.tree.files .tsec, #side .tree.files .tsec { height: 26px; margin: 0; text-transform: none; letter-spacing: 0; font-size: 12.5px; border-top: 0; }
+.tree.files .tsec .hn { color: var(--soft); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree.files .tsec span { flex: none; }
+.tree.files p.empty { margin: 0; padding: 4px 14px 4px calc(30px + var(--d, 0) * 18px); }
+.trow.file .ico { color: var(--muted); }
+.trow.file .tl:focus-visible { outline: 1px solid var(--work); outline-offset: -2px; border-radius: 4px; }
+.trow.dir .tl { cursor: pointer; }
+.trow.ignored .tl { opacity: .5; }
+.trow.link .nm { font-style: italic; }
+.trow .fst { flex: none; margin-left: 6px; font: 600 11.5px var(--mono); }
+.trow.s-M .nm, .trow.s-M .fst, .trow.s-T .nm, .trow.s-T .fst, .trow.s-R .nm, .trow.s-R .fst { color: var(--work); }
+.trow.s-A .nm, .trow.s-A .fst { color: var(--done); }
+.trow.s-U .nm, .trow.s-U .fst { color: var(--bad); }
+.trow.dir.changed::after { content: ""; flex: none; width: 6px; height: 6px; margin: 0 3px; border-radius: 50%; background: var(--work); opacity: .8; }
+.palette .mico.file { color: var(--muted); }
+.fview { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.fhead { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 40px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.fname { min-width: 0; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); }
+.fnote { margin: 0; padding: 14px 18px; }
+.fbody { flex: 1; min-height: 0; overflow: auto; background: #000; outline: none; }
+.fls { font: 12.5px/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 6px 0 40vh; tab-size: 4; }
+.fl { white-space: pre; padding-right: 16px; min-height: 1.5em; }
+.fl::before { content: attr(data-n); position: sticky; left: 0; display: inline-block; width: 58px; margin-right: 12px; padding-right: 10px; text-align: right; background: #000; color: #6B7280; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.fl:hover::before { color: var(--soft); }
+.fl.on, .fl.on::before { background: #2A2410; }
+.fl.on::before { color: var(--needs); }
+.fpic { padding: 18px; text-align: center; }
+.fpic img { max-width: 100%; max-height: 70vh; background: repeating-conic-gradient(#2A2F37 0 25%, #1C2026 0 50%) 0 0 / 18px 18px; }
+.fpic + .fls { border-top: 1px solid var(--line); }
+.chopen { display: block; padding: 4px 8px 6px 28px; background: var(--panel2); }
+.hljs-comment, .hljs-quote, .hljs-meta .hljs-comment { color: #7F8794; font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name { color: #8FBCFF; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: #9FD8A8; }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link { color: #F0B98A; }
+.hljs-title, .hljs-section, .hljs-selector-id, .hljs-selector-class { color: #E8D06A; }
+.hljs-type, .hljs-built_in, .hljs-class .hljs-title, .hljs-title.class_ { color: #7FD6D0; }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-property, .hljs-params .hljs-variable { color: #C4B5FF; }
+.hljs-meta, .hljs-tag { color: #9AA1AB; }
+.hljs-deletion { color: var(--bad); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong, .hljs-section { font-weight: 600; }
+@media (max-width: 760px) {
+  .fhead { padding: 6px 10px; }
+  .fname { flex: 1 1 100%; order: 1; }
+  .ffacts { flex: 1 1 100%; order: 2; }
+  /* No sideways scroll to read a line: it wraps, beside its number. */
+  .fls { min-width: 0; font-size: 12px; }
+  .fl { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 10px 0 48px; }
+  .fl::before { position: absolute; left: 0; width: 40px; margin: 0; padding-right: 6px; }
+}

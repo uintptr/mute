@@ -65,7 +65,7 @@ loginctl enable-linger $USER       # start at boot, and keep running while logge
 ## The page
 
 On a wide screen, mute is laid out like an IDE:
-- an activity bar on the left. A plugin's button opens its page: Slack (with `[plugins.slack]`) with its conversations in the side panel, the VMs (with `[plugins.vms]`) over the whole width, the side panel stepping aside until Alt ⇧ F asks for it. The Explorer's button goes back from there to what you had open before (a project, its shell or Claude), and elsewhere shows or hides the Explorer;
+- an activity bar on the left: the Explorer, then Files (the folder of the project on screen, see [Files of a project](#files-of-a-project)), then the plugins. A plugin's button opens its page: Slack (with `[plugins.slack]`) with its conversations in the side panel, the VMs (with `[plugins.vms]`) over the whole width, the side panel stepping aside until Alt ⇧ F asks for it. The Explorer's button goes back from there to what you had open before (a project, its shell or Claude), and elsewhere shows or hides the Explorer;
 - the main area shows the selected item, a project or a terminal. A session of a project opens inside the project's page, from the Explorer or the page itself: the terminal takes the page's main column, down to the bottom of the screen, under the project's strip: its PR and checks, Wake, Check now, the branch's latest build, and a line to tell the agent what to do next. The project's sessions, log and plan step aside until Hide brings them back; Full screen gives the terminal the whole main area, and Exit full screen, in the terminal's top bar, puts it back in the project's page. A session put in full screen stays so: the Explorer and every other link open it full screen, after a reload too, until its Exit full screen. mute keeps that with the session, as it keeps its name, so it holds in every browser, after clearing the browser's data, and after a restart. On a phone, a terminal always has the screen to itself;
 - a status bar at the bottom counts what needs you, what is working and what is waiting. "Need you" and "to review" open the Inbox, a page with its list beside the item it shows (also `g i`, or Alt+Shift+I in a terminal); working and waiting open the Explorer, where every session is, with its state as the colour of the symbol by its name.
 
@@ -118,8 +118,8 @@ Right-click a session (long-press on a phone), in the Explorer or in a project p
 
 | Key | |
 |---|---|
-| `Ctrl K` or `/` | jump to a session or project, or run a command |
-| `g i`, `g p` | the Inbox, the projects |
+| `Ctrl K` or `/` | jump to a session, a project or a file, or run a command |
+| `g i`, `g p`, `g f` | the Inbox, the projects, the files |
 | `n` | New session… |
 | `Alt ⇧ T` | a new shell, next to what is on screen |
 | `Alt ⇧ J` | the terminal of the next session that needs you, then of those whose finished turn you haven't seen |
@@ -133,11 +133,12 @@ Right-click a session (long-press on a phone), in the Explorer or in a project p
 
 A terminal keeps plain keys (and `Ctrl K`) for itself; there, `Alt ⇧ I` opens the Inbox, `Alt ⇧ P` the Explorer, `Alt ⇧ K` jumps (the search box at the top shows whichever key works where you are), and `Alt ⇧ B` opens the notifications. `Ctrl ⇧ F` (`⌘ F` on a Mac) finds text in the terminal.
 
-**The jump list** (`Ctrl K`) starts with the sessions that need you, then finished turns you haven't seen, then the most recent. It forgives a typo (`relase` finds release). It also runs commands: type `new worktree ledger` for New worktree in that project, or `>` for the whole list (new shells, sessions and projects, a project's settings, renaming or closing the session on screen, folding the Explorer…).
+**The jump list** (`Ctrl K`) starts with the sessions that need you, then finished turns you haven't seen, then the most recent. It forgives a typo (`relase` finds release). It finds the files of the project on screen by name too: `collector`, `src disk` (every word is somewhere in the path), or `collector.py:120` for a line. It also runs commands: type `new worktree ledger` for New worktree in that project, or `>` for the whole list (new shells, sessions and projects, a project's settings, renaming or closing the session on screen, folding the Explorer…).
 
 ### In a terminal
 
 - **Links** open in a new tab with a click: any `https://` address, and the ones a program names (hover one to see where it goes).
+- **Files** named in a terminal (`src/collector.py:120`, a path in a traceback, a diff or `git status`) are links too, when the file exists: a click opens it at that line, Ctrl+click (`⌘` on a Mac) in a new tab. A relative path is looked for in the folder the program is in, then in the project's. With a mouse only: on a phone, a tap in a terminal brings up the keyboard.
 - **Find** (`Ctrl ⇧ F`, `⌘ F` on a Mac) searches the terminal and its scrollback, from the bottom up. Enter goes to the match before, Shift+Enter to the one after, Escape closes it.
 - **Screenshots**: paste one (`⌘ V` on a Mac, `Ctrl V` elsewhere) or drop a file on the terminal. mute saves it on the computer the session runs on and types its path; Claude Code shows it as `[Image #1]`. Nothing is sent until you press Enter. In a plain shell, `Ctrl V` keeps its usual meaning: use the browser's own paste, or drop the file. Any file up to 25 MB works, on other computers too.
 
@@ -156,7 +157,15 @@ A project is one piece of work: a name, a folder if it has one, and the sessions
 
 With a session open in the page, all this shrinks to leave the height to its terminal: one line for the project, its pull request, folder and stage, and one for the message to the agent, the count of checks, Wake and Check now. Failing checks, with their Log, and the latest build keep a line of their own. Hide, or a click on the project's name, brings the full page back.
 
-**Changes.** A project's page lists the files changed in its folder, with the lines added and removed. Click one to see its diff. **Uncommitted** is what isn't committed yet, new files included; **Since origin/main** (or whatever origin's default branch is) is everything the branch changes, with its commits. The list is read again when an agent's turn ends; Refresh does it now. A finished turn in the Inbox has the same card, for the folder its session works in, so you can review it from a phone. mute only reads the repo, and takes no lock an agent's git could trip on.
+**Changes.** A project's page lists the files changed in its folder, with the lines added and removed. Click one to see its diff. **Uncommitted** is what isn't committed yet, new files included; **Since origin/main** (or whatever origin's default branch is) is everything the branch changes, with its commits. The list is read again when an agent's turn ends; Refresh does it now. A finished turn in the Inbox has the same card, for the folder its session works in, so you can review it from a phone. mute only reads the repo, and takes no lock an agent's git could trip on. **Open the file**, above a diff, shows the whole of it.
+
+### Files of a project
+
+The Files button, under the Explorer's in the activity bar (or `g f`), shows the folder of the project on screen in the side panel, or a session's own folder when it is in no project. Files changed since the last commit have their letter and colour (`M` changed, `A` new, `U` in conflict), and a folder with some inside has a dot; what git ignores is dimmed. mute remembers the folders you open, in every browser. The buttons at the top find a file by name, read the folder again (it does so by itself every 20 seconds, and when an agent's turn ends), and fold everything.
+
+A click on a file opens it in the main area, with line numbers and colours. It follows the file: when an agent changes it, the page does too, without moving. A click on a line's number puts that line in the address, to come back to or to send. Escape, or ← at the top, goes back to where you were, the terminal most of the time. Pictures show as pictures; a binary file only has Download. A file over 2 MB shows its first 2 MB, and Download gives all of it (up to 100 MB from another computer).
+
+It only shows files: to change one, ask the agent, or use an editor in a shell. On a phone, Files is a link at the top of a project's page.
 
 A project with a GitHub repo follows the pull request of its branch (or the one set in Project settings). Its status shows as GitHub words it — Draft, Ready for review, Approved, Changes requested, Merged or Closed — next to the project's name, on its card, in the strip at the top of its page and in the status bar; a change of status goes to the project's log and the bell. When several projects follow the same pull request (two checkouts on its branch, or projects sharing a folder), a change is one note in the bell; each project's log still has it.
 
@@ -379,7 +388,7 @@ The server logs to `state/mute.log` (rotated at 5 MB, three old files kept) and 
 ## Files
 
 - `server.py`: the whole server (aiohttp; pyte reads the screens).
-- `static/`: the page, in plain JS with no build step; `vendor/` holds xterm.js 6.0.0 and its add-ons (fit, unicode11, web-links, search).
+- `static/`: the page, in plain JS with no build step; `vendor/` holds xterm.js 6.0.0 and its add-ons (fit, unicode11, web-links, search), and highlight.js 11.13.0, which colours the files (loaded with the first one opened).
 - `bin/mute-hook`, `bin/mute-state`, `bin/mute-notify`: what sessions call. Mute puts `bin/` on their `PATH`, and `$MUTE_BIN` points to it.
 - `bin/mute-dtach`: a Python stand-in for dtach, used on other computers.
 - `plugins/`: plugins, each loaded only when the config names it; `plugins/vms` is the VMs view, `plugins/slack` the Slack one.

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -68,7 +69,12 @@ def watch(page):
 
 
 def finish():
-    """Close what the test made, last first, and say how it went."""
+    """Close what the test made, last first, and say how it went. Called in a `finally`: the exit would
+    hide what stopped the test halfway, which then passed (2026-12-22)."""
+    stopped = sys.exc_info()[1]
+    if stopped:
+        traceback.print_exception(stopped)
+        check(f"the test ran to its end ({type(stopped).__name__})", False)
     for kind, i in reversed(made):
         try:
             call("DELETE", f"/api/{kind}/{i}")

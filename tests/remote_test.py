@@ -12,6 +12,7 @@ computer" is this one, with its own home folder, so nothing needs a second machi
   mute-state, renamed;
 - projects there, a sub-project, a session in one; nothing moves between computers;
 - its folder suggestions and Claude conversations, its project log;
+- a worktree there: what changed in it, and its files (the tree, a file, its bytes, by name);
 - reconnecting keeps its sessions; when that computer restarts (its sessions die, then its mute),
   they come back once it is reached again;
 - removing it closes them and deletes its folder there.
@@ -24,6 +25,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlencode
 
 import aiohttp
 
@@ -247,6 +249,33 @@ r = call("GET", f"/api/projects/{wt['id']}/changes")
 check("what changed in a project there", [(x["path"], x["adds"]) for x in r.get("work", {}).get("files", [])] == [("from-there.txt", 2)], r)
 r = call("GET", f"/api/projects/{wt['id']}/changes/diff?path=from-there.txt&scope=work")
 check("and a file's diff", "+hello" in r.get("diff", ""), r)
+# its files, read there: the tree, one file, its bytes as they are, found by name, named in a terminal
+os.makedirs(os.path.join(far_wt, "src"))
+with open(os.path.join(far_wt, "src", "far away.py"), "w") as f:
+    f.write("print('far')\n")
+with open(os.path.join(far_wt, "src", "dot.svg"), "w") as f:
+    f.write('<svg xmlns="http://www.w3.org/2000/svg"/>')
+r = call("GET", f"/api/projects/{wt['id']}/tree?" + urlencode({"folders": json.dumps(["", "src"])}))
+check("a project's files there, several folders at once", r.get("folder") == far_wt
+      and [[e["name"] for e in r["dirs"][d]["entries"]] for d in ("", "src")] == [["src", "from-there.txt"], ["dot.svg", "far away.py"]], r)
+r = call("GET", f"/api/projects/{wt['id']}/file?" + urlencode({"path": "src/far away.py"}))
+check("one of them, read there", r.get("text") == "print('far')\n" and r.get("path") == os.path.join(far_wt, "src", "far away.py"), r)
+r = call("GET", f"/api/projects/{wt['id']}/file?path=nowhere.py")
+check("one that isn't there", r.get("error") == 404, r)
+for path, how, kind in (("src/dot.svg", "to look at", "image/svg+xml"), ("src/far away.py", "to download", "application/octet-stream")):
+    with urllib.request.urlopen(f"{U}/api/projects/{wt['id']}/file/raw?" + urlencode({"path": path})) as r:
+        got, body = r.headers, r.read()
+    check(f"the bytes of {path}, {how}, still boxed in through the relay", body == open(os.path.join(far_wt, path), "rb").read()
+          and ("attachment" in (got["Content-Disposition"] or "")) == (how == "to download") and "sandbox" in got["Content-Security-Policy"]
+          and got["X-Content-Type-Options"] == "nosniff" and got["Content-Type"].startswith(kind), dict(got))
+r = call("GET", f"/api/projects/{wt['id']}/find?q=far%20away")
+check("found by name there", "src/far away.py" in json.dumps(r), r)
+ws = call("POST", "/api/sessions", {"project": wt["id"]})
+r = wait_for("a path named in a terminal there", lambda: (x := call("GET", f"/api/sessions/{ws['id']}/paths?"
+             + urlencode({"names": json.dumps(["from-there.txt", "not-there.txt"])}))) and "from-there.txt" in json.dumps(x) and x, timeout=15)
+check("only the one that exists", r and "not-there.txt" not in json.dumps(r), r)
+call("DELETE", f"/api/sessions/{ws['id']}")
+shutil.rmtree(os.path.join(far_wt, "src"))
 os.unlink(os.path.join(far_wt, "from-there.txt"))
 r = call("DELETE", f"/api/projects/{wt.get('id')}?worktree=1&close=1")
 check("and removed there with its project", r.get("id") == wt.get("id") and not os.path.exists(far_wt)

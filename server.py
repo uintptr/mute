@@ -46,7 +46,7 @@ import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiohttp
 import pyte
@@ -619,6 +619,7 @@ class Session:
         self.fg_args = ""
         self.subagents = 0
         self.shell_pid = 0
+        self.fg_pid = 0  # the program in the foreground, 0 for the shell itself
         self.term: Term | None = None
         self.closing = False    # being closed from mute (kill), rather than ending on its own
 
@@ -1008,7 +1009,7 @@ class Session:
                 fg = program_name(leader[3]) if leader else ""
                 self.fg_args = leader[3] if leader else ""
         changed = fg != self.fg
-        self.fg = fg
+        self.fg, self.fg_pid = fg, fg_pid
         agent = fg if fg in AGENTS else ""
         if agent != self.fg_agent:
             if self.fg_agent and not agent and not self.hooks and (self.agent or self.state != "idle"):
@@ -2694,6 +2695,237 @@ async def file_diff(folder: str, path: str, old: str, scope: str) -> dict[str, A
     return {"path": path, "diff": text[:text.rfind("\n") + 1] if cut else text, "cut": cut}
 
 
+# ---------------------------------------------------------------- files
+
+# The Files view (asked for on 2026-12-22): a project's folder (or a session's) as a tree, a file
+# opened to read, files found by name, and the paths a terminal shows that are files. It only
+# reads. Any path the user may read is allowed, not only those in the folder: the page already
+# gives a shell, and an agent talks about /tmp and ~/.config too.
+
+TREE_MAX = 2000               # entries listed of one folder
+VIEW_MAX = 2 * 1024 * 1024    # bytes of a file shown as text
+RAW_MAX = 100 * 1024 * 1024   # a picture or a download from another computer: this mute holds it whole
+FIND_FILES = 100_000          # names searched in one folder
+FIND_SKIP = {"node_modules", "__pycache__", "venv", "target"}  # where there is no git to say what is ignored
+FOUND: dict[str, tuple[float, list[str]]] = {}  # folder -> (when, its files), for a search as it is typed
+IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+          ".avif": "image/avif", ".bmp": "image/bmp", ".ico": "image/x-icon", ".svg": "image/svg+xml"}
+
+
+def path_in(root: str, path: str) -> str:
+    """The full path of `path`: absolute, ~/…, or inside `root`."""
+    if "\0" in path:
+        raise web.HTTPBadRequest(text="Not a path")
+    if path == "~" or path.startswith("~/"):
+        path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if not root:
+            raise web.HTTPNotFound(text="No folder to look in")
+        path = os.path.join(root, path)
+    return os.path.normpath(path)
+
+
+def list_folder(path: str) -> dict[str, Any]:
+    """A folder's entries, folders first; .git is left out."""
+    entries = []
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                if e.name == ".git":
+                    continue
+                try:
+                    is_dir = e.is_dir()  # a link to a folder counts
+                except OSError:
+                    is_dir = False
+                # A name that isn't UTF-8 shows, but can't be asked for.
+                name = e.name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                entries.append({"name": name, "dir": is_dir, "link": e.is_symlink()})
+    except FileNotFoundError:
+        return {"entries": [], "count": 0, "error": "This folder is gone"}
+    except OSError as e:
+        return {"entries": [], "count": 0, "error": e.strerror or str(e)}
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower(), e["name"]))
+    return {"entries": entries[:TREE_MAX], "count": len(entries), "error": ""}
+
+
+async def git_ignored(root: str, paths: list[str]) -> set[str] | None:
+    """Which of these paths (inside `root`) git ignores; None when git can't say for one of them (a
+    path in a submodule fails them all)."""
+    try:
+        proc = await asyncio.create_subprocess_exec("git", "-C", root, "check-ignore", "-z", "--stdin", env=git_env(),
+                                                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate("\0".join(paths).encode("utf-8", "replace") + b"\0"), 15)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    return set(out.decode("utf-8", "replace").split("\0")) if proc.returncode in (0, 1) else None
+
+
+async def files_tree(root: str, folders: list[str]) -> dict[str, Any]:
+    """These folders of `root` ("" is itself), listed, what git ignores marked, and where `root` is
+    in its repo (`prefix`, "sub/" or ""; None in no repo): what changed is named from the repo's top."""
+    if not root:
+        raise web.HTTPNotFound(text="This project has no folder")
+    if not os.path.isdir(root):
+        raise web.HTTPNotFound(text=f"No such folder: {tilde(root)}")
+    listed = await asyncio.to_thread(lambda: {f: list_folder(path_in(root, f)) for f in folders})
+    code, out, _ = await git_read(root, "rev-parse", "--show-prefix", timeout=10)
+    prefix = out.rstrip("\n") if code == 0 else None
+    if prefix is not None:
+        paths = {f: [f"{f}/{e['name']}" if f else e["name"] for e in d["entries"]] for f, d in listed.items()}
+        every = [p for ps in paths.values() for p in ps]
+        ignored = await git_ignored(root, every) if every else set()
+        for f, d in listed.items():
+            mine = ignored if ignored is not None else (await git_ignored(root, paths[f]) if paths[f] else set()) or set()
+            for e, p in zip(d["entries"], paths[f]):
+                if p in mine:
+                    e["ignored"] = True
+    return {"folder": root, "prefix": prefix, "dirs": listed}
+
+
+def regular_file(path: str) -> os.stat_result:
+    """Its stat; refused when it isn't a file to read (a folder, a pipe, a device)."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        raise web.HTTPNotFound(text=f"No such file: {tilde(path)}") from None
+    except OSError as e:
+        raise web.HTTPForbidden(text=f"{tilde(path)}: {e.strerror or e}") from None
+    if stat.S_ISDIR(st.st_mode):
+        raise web.HTTPBadRequest(text=f"{tilde(path)} is a folder")
+    if not stat.S_ISREG(st.st_mode):
+        raise web.HTTPBadRequest(text=f"{tilde(path)} is not a regular file")
+    return st
+
+
+def read_text_file(path: str, known: str = "") -> dict[str, Any]:
+    """A file to show: its text, cut at VIEW_MAX, unless it is binary. `known` is the version (its
+    `stamp`) the page has: unchanged, only that is said."""
+    st = regular_file(path)
+    stamp = f"{st.st_mtime_ns}-{st.st_size}"
+    if known == stamp:
+        return {"same": True}
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(VIEW_MAX + 1)
+    except OSError as e:
+        raise web.HTTPForbidden(text=f"{tilde(path)}: {e.strerror or e}") from None
+    info = {"path": path, "stamp": stamp, "size": st.st_size, "mtime": st.st_mtime, "text": None, "cut": False,
+            "image": os.path.splitext(path)[1].lower() in IMAGES}
+    utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
+    if b"\0" in data[:8000] and not utf16:
+        return info
+    info["cut"] = len(data) > VIEW_MAX
+    if info["cut"]:
+        data = data[:VIEW_MAX]
+        data = data[:data.rfind(b"\n") + 1] or data
+    info["text"] = data.decode("utf-16" if utf16 else "utf-8-sig", "replace")
+    return info
+
+
+def raw_headers(name: str, attach: bool) -> dict[str, str]:
+    """For a file sent as it is. A picture shows as itself; anything else is only ever downloaded, so
+    a page kept in a repo can't run as mute's own. An SVG opened by itself runs nothing either."""
+    ctype = IMAGES.get(os.path.splitext(name)[1].lower(), "")
+    headers = {"Content-Type": ctype or "application/octet-stream", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache",
+               "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"}
+    if attach or not ctype:
+        headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(os.path.basename(name).encode("utf-8", "replace"), safe="")
+    return headers
+
+
+def walk_files(root: str) -> list[str]:
+    """The files under a folder in no repo, for a few seconds at most: no hidden folder, none that
+    only holds what was built or installed."""
+    files, end = [], time.monotonic() + 3
+    for at, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in FIND_SKIP)
+        rel = os.path.relpath(at, root)
+        files += [n if rel == "." else f"{rel}/{n}" for n in names]
+        if len(files) >= FIND_FILES or time.monotonic() > end:
+            break
+    return files[:FIND_FILES]
+
+
+async def files_under(root: str) -> list[str]:
+    """Every file git knows or would add under a folder, kept for 15 s (a search asks at each letter)."""
+    at, files = FOUND.get(root, (0.0, []))
+    if time.monotonic() - at < 15:
+        return files
+    code, out, _ = await git_read(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=20)
+    files = list(dict.fromkeys(x for x in out.split("\0") if x))[:FIND_FILES] if code == 0 else await asyncio.to_thread(walk_files, root)
+    for old in [k for k, (t, _) in FOUND.items() if time.monotonic() - t > 60]:
+        del FOUND[old]
+    FOUND[root] = (time.monotonic(), files)
+    return files
+
+
+def match_files(root: str, files: list[str], q: str, limit: int = 20) -> list[str]:
+    """The files whose path has every word typed: the name itself first, then one that starts with
+    it, then one that has it, then a folder on the way; the shortest path first among equals."""
+    words = q.lower().split()
+    if not words:
+        return []
+    ranked = []
+    for f in files:
+        low = f.lower()
+        if not all(w in low for w in words):
+            continue
+        name = low.rsplit("/", 1)[-1]
+        rank = sum(0 if name == w or low == w else 1 if name.startswith(w) else 2 if w in name else 3 for w in words)
+        ranked.append((rank, len(f), f))
+    ranked.sort()
+    found = []
+    for _, _, f in ranked:
+        if os.path.isfile(os.path.join(root, f)):  # git still lists one deleted since
+            found.append(f)
+            if len(found) == limit:
+                break
+    return found
+
+
+async def process_folder(pid: int) -> str:
+    """The folder a process is in now; "" when it can't be told."""
+    if not pid:
+        return ""
+    if os.path.isdir("/proc/self"):
+        try:
+            return os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            return ""
+    lsof = shutil.which("lsof") or "/usr/sbin/lsof"  # macOS
+    _, out, _ = await run(lsof, "-a", "-p", str(pid), "-d", "cwd", "-Fn", timeout=5)
+    return next((x[1:] for x in out.splitlines() if x.startswith("n/")), "")
+
+
+async def terminal_paths(s: "Session", names: list[str]) -> dict[str, str]:
+    """Which of these words from a session's terminal are files, and their full paths. A path is
+    printed from the folder its program works in, from the repo's top (git), or from the project's
+    folder: the first of these that has it. git's diffs put a/ or b/ before it."""
+    roots = [*await asyncio.gather(process_folder(s.fg_pid), process_folder(s.shell_pid)), s.cwd]
+    for r in roots[:]:
+        code, out, _ = await git_read(r, "rev-parse", "--show-toplevel", timeout=5) if r and os.path.isdir(r) else (1, "", "")
+        roots.append(out.strip() if code == 0 else "")
+    roots.append(project_folder(s.project) if s.project in PROJECTS else "")
+    roots = list(dict.fromkeys(r for r in roots if r))
+
+    def look() -> dict[str, str]:
+        found = {}
+        for name in names:
+            tries = [name] + ([name[2:]] if name.startswith(("a/", "b/")) and len(name) > 2 else [])
+            for full in (path_in(r, x) for x in tries for r in roots or ["/"]):
+                if os.path.isfile(full):
+                    found[name] = full
+                    break
+        return found
+
+    return await asyncio.to_thread(look)
+
+
 # ---------------------------------------------------------------- other computers
 # Projects on other computers, as VS Code's Remote-SSH does it: over SSH, this mute copies
 # its own remote side into a private folder there (~/<[remote] dir>: this server.py, bin/,
@@ -3986,7 +4218,11 @@ async def to_remote(request: web.Request, handler):
         data = await file_body(request)
     elif request.can_read_body and request.content_type == "application/json":
         body = same_host(await body_json(request), host)
-    return await r.request(request.method, rest, query=dict(request.query), body=body, data=data)
+    response = await r.request(request.method, rest, query=dict(request.query), body=body, data=data)
+    if rest.endswith("/file/raw") and response.status == 200:  # its headers don't come along
+        for k, v in raw_headers(request.query.get("path", ""), request.query.get("download") == "1").items():
+            response.headers[k] = v
+    return response
 
 
 async def ws_term_remote(request: web.Request, host: str, sid: str) -> web.WebSocketResponse:
@@ -4618,6 +4854,55 @@ async def api_changes_diff(request: web.Request) -> web.Response:
     return web.json_response(await file_diff(changes_folder(request), q.get("path", ""), q.get("old", ""), q.get("scope", "work")))
 
 
+def query_list(request: web.Request, key: str, most: int) -> list[str]:
+    """A list of texts in the query, as JSON: a repeated key would not reach another computer."""
+    try:
+        got = json.loads(request.query.get(key, "[]"))
+    except ValueError:
+        got = None
+    if not isinstance(got, list) or len(got) > most or not all(isinstance(x, str) for x in got):
+        raise web.HTTPBadRequest(text=f"{key}: a JSON list of at most {most} texts")
+    return got
+
+
+async def api_tree(request: web.Request) -> web.Response:
+    """?folders=["", "src"]: these folders of the project's (or the session's), listed."""
+    return web.json_response(await files_tree(changes_folder(request), query_list(request, "folders", 200)))
+
+
+async def api_file(request: web.Request) -> web.Response:
+    """?path=, and ?known= the version the page has: a file to show."""
+    path = path_in(changes_folder(request), request.query.get("path", ""))
+    return web.json_response(await asyncio.to_thread(read_text_file, path, request.query.get("known", "")))
+
+
+async def api_file_raw(request: web.Request) -> web.StreamResponse:
+    """?path=: a picture as itself, or (?download=1, and always for what isn't one) the file to keep."""
+    path = path_in(changes_folder(request), request.query.get("path", ""))
+    st = await asyncio.to_thread(regular_file, path)
+    if REMOTE and st.st_size > RAW_MAX:
+        raise web.HTTPRequestEntityTooLarge(max_size=RAW_MAX, actual_size=st.st_size, text=f"Too big: {RAW_MAX >> 20} MB at most from another computer")
+    if not os.access(path, os.R_OK):
+        raise web.HTTPForbidden(text=f"{tilde(path)}: Permission denied")
+    return web.FileResponse(path, headers=raw_headers(path, request.query.get("download") == "1"))
+
+
+async def api_find(request: web.Request) -> web.Response:
+    """?q=: files of the project's folder by name."""
+    root = changes_folder(request)
+    if not root or not os.path.isdir(root):
+        return web.json_response({"files": []})
+    files = await files_under(root)
+    return web.json_response({"files": await asyncio.to_thread(match_files, root, files, request.query.get("q", "")[:200])})
+
+
+async def api_paths(request: web.Request) -> web.Response:
+    """?names=["server.py", …]: which words of a session's terminal are files."""
+    s = get_session(request)
+    names = [n for n in query_list(request, "names", 60) if n and len(n) < 1024 and "\0" not in n]
+    return web.json_response({"files": await terminal_paths(s, names)})
+
+
 async def api_notify(request: web.Request) -> web.Response:
     """Post to the bell: {"message", "title"?, "url"?, "session"?} (mute-notify sends these)."""
     body = await body_json(request)
@@ -4941,7 +5226,7 @@ async def request_log(request: web.Request, handler):
             pass  # Session.on_hook logs the event (with --debug)
         else:
             quiet = request.method in ("GET", "HEAD") and status < 400 and (
-                request.path == "/" or request.path.startswith(QUIET_PATHS) or request.path.endswith(("/screen", "/log", "/checklog")))
+                request.path == "/" or request.path.startswith(QUIET_PATHS) or request.path.endswith(("/screen", "/log", "/checklog", "/tree", "/file", "/file/raw", "/find", "/paths")))
             level = logging.WARNING if status >= 400 else logging.DEBUG if quiet else logging.INFO
             log.log(level, "%s %s %s %.0fms from %s%s", request.method, request.path, status, ms, client(request),
                     f": {why}" if why else "")
@@ -5182,6 +5467,9 @@ def main() -> None:
         web.get("/api/sessions/{id}/changes/diff", api_changes_diff),
         web.get("/api/projects/{id}/changes", api_changes),
         web.get("/api/projects/{id}/changes/diff", api_changes_diff),
+        *[web.get(f"/api/{kind}/{{id}}/{path}", fn) for kind in ("projects", "sessions")
+          for path, fn in (("tree", api_tree), ("file", api_file), ("file/raw", api_file_raw), ("find", api_find))],
+        web.get("/api/sessions/{id}/paths", api_paths),
         web.post("/api/hook/{id}", api_hook),
         web.post("/api/notify", api_notify),
         web.patch("/api/notifications", api_notes_update),

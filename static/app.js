@@ -66,10 +66,11 @@ document.addEventListener('click', e => {
   const a = e.target.closest?.('a[data-full]');
   if (a) setFull(a.dataset.sid, a.dataset.full === '1');
 }, true);
-// The Explorer is the only built-in one (the user used neither of the others, 2026-12-15).
+// The Explorer and Files (asked for on 2026-12-22) are the built-in ones (the user used neither of
+// the others, 2026-12-15).
 // #/sessions goes to the projects, which list every session: the phone's Sessions page (sessions
 // by state) went too, on 2026-12-16. The Inbox is a page of its own, its list beside the item.
-const SIDES = ['explorer'];
+const SIDES = ['explorer', 'files'];
 // The side panel (wide screens): which view it shows, whether it is hidden, its width; set from
 // the snapshot's `prefs` by `adoptPrefs`. A plugin's side view is kept too: its script registers
 // it once the page has started.
@@ -301,10 +302,11 @@ function patch(el, html) {
 
 // ---------------------------------------------------------------- routing
 
-// #/<name>/<id>, and #/project/<project>/<session> for a session open inside its project.
+// #/<name>/<id>, #/project/<project>/<session> for a session open inside its project, and
+// #/file/<project or session>/<path>/<line> for a file.
 function parseRoute() {
-  const [name = 'inbox', id = '', sub = ''] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
-  return { name, id, sub };
+  const [name = 'inbox', id = '', sub = '', line = ''] = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  return { name, id, sub, line };
 }
 
 // Where a session opens: on a wide screen, a session of a project opens inside the project's
@@ -320,7 +322,7 @@ function go(hash) {
 
 // The last page of mute's own that was on screen (a project, a terminal, the Inbox): where the
 // Explorer's button goes back to from a plugin's page.
-const WORK_PAGES = ['projects', 'project', 'sessions', 't', 'inbox'];
+const WORK_PAGES = ['projects', 'project', 'sessions', 't', 'inbox', 'files', 'file'];
 let workHash = '';
 function noteWork() {
   if (WORK_PAGES.includes(route.name) && location.hash.replace(/^#\/?/, '')) workHash = location.hash;
@@ -351,9 +353,10 @@ function toggleSide() {
   if (fullPage() && !sideHidden) { sidePeek = !sidePeek; render(); } else setSideHidden(!sideHidden);
 }
 
-addEventListener('hashchange', () => {
+addEventListener('hashchange', e => {
   const was = route;
   route = parseRoute();
+  if (route.name === 'file' && was.name !== 'file') fileFrom = new URL(e.oldURL).hash;
   if (was.name !== route.name) sidePeek = false;
   noteWork();
   markSeen(hrefSid(location.hash));  // opened from a link, a key or the jump list
@@ -479,6 +482,12 @@ function render() {
   if (drag || renaming?.hold) { renderHeld = true; return; }
   if (route.name === 'sessions' && !route.id) { location.replace('#/projects'); return; }  // hashchange renders
   if (wide.matches && !location.hash.replace(/^#\/?/, '')) { location.replace('#/projects'); return; }  // a computer's home: the projects
+  if (wide.matches && route.name === 'files') {  // a phone's page: here, the side panel's view
+    if (side !== 'files') { side = 'files'; setPref('side', side); }
+    if (sideHidden) { sideHidden = false; setPref('sideHidden', false); }
+    location.replace(proj(route.id) ? `#/project/${route.id}` : sess(route.id) ? openHref(sess(route.id)) : '#/projects');
+    return;
+  }
   if (wide.matches && route.name === 'project' && route.sub && isFull(route.sub) && sess(route.sub)) { location.replace(`#/t/${route.sub}`); return; }  // put in full screen: it stays so
   const { decisions, review } = inbox();
   const host = $('#host');
@@ -500,7 +509,7 @@ function render() {
   $('#bell').classList.toggle('off', pushOff());
   $('#bell').title = pushOff() ? 'Notifications (not pushed to your phone)' : 'Notifications';
   for (const a of $$('#nav a')) {
-    const on = a.dataset.nav === route.name || (a.dataset.nav === 'projects' && ['project', 't', 'sessions'].includes(route.name));
+    const on = a.dataset.nav === route.name || (a.dataset.nav === 'projects' && ['project', 't', 'sessions', 'files', 'file'].includes(route.name));
     a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -530,13 +539,15 @@ function render() {
   else switch (route.name) {
     case 'projects': html = desk ? projectsView() : `<div class="page tree-page">${explorerView()}</div>`; break;
     case 'project': html = projectView(route.id, route.sub); break;
+    case 'files': html = `<div class="page tree-page">${filesView()}</div>`; break;
+    case 'file': html = fileView(route.id, route.sub); break;
     case 'sessions': html = termView(route.id); break;
     case 't': html = termView(route.id); break;
     default: html = inboxView(route.id);
   }
   area = 'side';
   if (desk) {
-    patch($('#side'), shown === 'explorer' ? explorerView() : pluginHtml(plug(shown), 'side'));
+    patch($('#side'), shown === 'explorer' ? explorerView() : shown === 'files' ? filesView() : pluginHtml(plug(shown), 'side'));
   }
   else if ($('#side').firstChild) $('#side').replaceChildren();
   patch(view, html);
@@ -555,6 +566,8 @@ function afterRender(needs) {
   else activeTerm = null;
   if (route.name === 'project' && proj(route.id)) loadLog(route.id);
   fillDiffs();
+  fillFile();
+  revealFile();
   for (const [name, spec] of PLUGINS) {
     if (!plug(name)) continue;
     try { spec.afterRender?.(); } catch (e) { console.error(`mute: plugin ${name}:`, e); }
@@ -570,8 +583,8 @@ function statusBar() {
   const part = (href, cls, count, label) => count
     ? `<a class="sb" href="${href}"><span class="dot ${cls}"></span>${count} ${label}</a>` : '';
   let here = plug(route.name)?.status ? pluginHtml(plug(route.name), 'status', route.id) : '';
-  const s = ['t', 'sessions', 'inbox'].includes(route.name) ? sess(route.id) : null;
-  const p = route.name === 'project' ? proj(route.id) : null;
+  const s = ['t', 'sessions', 'inbox', 'file'].includes(route.name) ? sess(route.id) : null;
+  const p = ['project', 'file'].includes(route.name) ? proj(route.id) : null;
   if (s) {
     here = `${s.host ? `<span class="sb">@ ${esc(s.host)}</span>` : ''}<span class="sb">${esc(s.agent || s.fg || 'shell')}</span><span class="sb">${esc(showPath(s.cwd, hostOf(s)))}</span>`
       + (proj(s.project) ? `<a class="sb" href="#/project/${s.project}">${esc(projPath(proj(s.project)))}</a>` : '');
@@ -735,7 +748,7 @@ function reviewView(s) {
   return `<h1>${esc(firstLine(s.last_message) || 'Turn finished')}</h1>
     ${s.last_prompt ? `<p class="asked">You asked: ${esc(s.last_prompt)}</p>` : ''}
     <div class="card"><div class="md">${md(s.last_message || '(It ended its turn without a message.)')}</div></div>
-    ${s.cwd ? changesCard(`sessions/${s.id}`, s.state + s.since) : ''}
+    ${s.cwd ? changesCard(`sessions/${s.id}`, workStamp(`sessions/${s.id}`)) : ''}
     <div class="actions">${btn('seen', 'Mark seen', { sid: s.id }, 'primary', 'E')}${btn('pin', 'Park', { sid: s.id, bucket: 'parked' })}
       <span class="spacer"></span><a class="btn ghost" href="#/t/${s.id}">Open terminal<kbd>O</kbd></a></div>
     <form class="tell" data-form="send" data-sid="${s.id}" data-key="tell-send-${s.id}">
@@ -1411,7 +1424,7 @@ function projectView(pid, sid = '') {
     </div>` : `<div class="phead">
       <div class="crumb"><a href="#/projects">Projects</a>${p.host ? ` @ ${esc(p.host)}` : ''} / ${ancestors(p).map(x => `<a href="#/project/${x.id}">${esc(x.name)}</a> / `).join('')}${crumbEnd}</div>
       <h1>${folderIcon(p)}${esc(p.name)} <span class="chip ${holderCls}">${holder}</span>${prChip(gh)}
-        <span class="spacer"></span>${p.repo && p.branch ? btn('new-worktree', 'New worktree', { pid: p.id }, 'ghost small') : ''}${children.length ? '' : btn('new-project', 'New sub-project', { parent: p.id }, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}</h1>
+        <span class="spacer"></span>${!wide.matches && folderOf(p).path ? `<a class="btn ghost small" href="#/files/${p.id}">Files</a>` : ''}${p.repo && p.branch ? btn('new-worktree', 'New worktree', { pid: p.id }, 'ghost small') : ''}${children.length ? '' : btn('new-project', 'New sub-project', { parent: p.id }, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}</h1>
       ${p.goal ? `<div class="goal">${esc(p.goal)}</div>` : ''}
       ${track(p.stage, true)}
     </div>`;
@@ -1423,7 +1436,7 @@ function projectView(pid, sid = '') {
       ${needs.filter(s => s.id !== open?.id).map(s => `<div class="decision" data-key="d-${s.id}"><div class="label">Waiting on you · ${age(s.since)} · ${esc(s.label)}</div>${decisionView(s, true)}</div>`).join('')}
       <div class="card"><div class="cardhead"><b>Sessions</b><span class="muted small">${ss.length}</span><span class="spacer"></span>${btn('new-shell', 'New shell', { project: p.id }, 'small')}${btn('new-session', 'New session…', { project: p.id }, 'small ghost')}</div>
         ${ss.length ? `<div class="rows" data-reorder>${ss.map(s => sessionRow(s, openHref)).join('')}</div>` : '<p class="note">No sessions yet.</p>'}</div>
-      ${folderOf(p).path ? changesCard(`projects/${p.id}`, ss.map(s => s.state + s.since).join()) : ''}
+      ${folderOf(p).path ? changesCard(`projects/${p.id}`, workStamp(`projects/${p.id}`)) : ''}
       ${subs}
       ${worktreesCard(p)}
       ${todos.length ? `<div class="card"><div class="cardhead"><b>Plan</b><span class="muted small">kept by the agent · ${todos.filter(t => t.status === 'completed').length} of ${todos.length} done</span></div>
@@ -1584,6 +1597,7 @@ function changesCard(key, stamp) {
     const cut = f.path.lastIndexOf('/') + 1;
     return `<div class="chf" data-key="chf-${esc(id)}"><button type="button" class="chrow" data-act="diff" ${attrs({ key, id })} aria-expanded="${!!open}" title="${esc(`${CHANGE_NAMES[f.status] || f.status}: ${f.old ? `${f.old} → ` : ''}${f.path}`)}">
         <span class="chs s-${f.status === '?' ? 'A' : esc(f.status)}">${f.status === '?' ? 'A' : esc(f.status)}</span><span class="chn"><span class="muted">${esc(f.path.slice(0, cut))}</span>${esc(f.path.slice(cut))}</span><span class="small chc">${plusMinus(f)}</span></button>
+      ${open && f.status !== 'D' ? `<a class="chopen small" href="${esc(changedHref(key, d.folder, f.path, open.diff))}">Open the file</a>` : ''}
       ${open ? `<div class="diff" data-keep data-diff data-key="diff-${open.ver}" ${attrs({ chg: key, id })}></div>` : ''}</div>`;
   }).join('');
   return `<div class="card changes" data-key="chg-${key}"><div class="cardhead"><b>Changes</b><span class="small">${part.count ? `${part.count} file${part.count > 1 ? 's' : ''} ${plusMinus(part)}` : ''}</span><span class="spacer"></span>
@@ -1593,6 +1607,13 @@ function changesCard(key, stamp) {
     ${scope === 'branch' ? `<details class="chlog"><summary class="small">${part.commit_count} commit${part.commit_count > 1 ? 's' : ''}</summary>${part.commits.map(x => `<div class="small"><code>${esc(x.sha)}</code> ${esc(x.subject)} <span class="muted">${clock(x.t)}</span></div>`).join('')}${part.commit_count > part.commits.length ? `<div class="small muted">and ${part.commit_count - part.commits.length} older</div>` : ''}</details>` : ''}
     ${rows || `<p class="note">Nothing ${scope === 'work' ? 'uncommitted' : 'changed'} in its folder.</p>`}
     ${part.count > part.files.length ? `<p class="note">${part.count - part.files.length} more files are not listed.</p>` : ''}</div>`;
+}
+
+// A changed file's own page, at its first change.
+function changedHref(key, top, path, diff) {
+  const m = String(diff || '').match(/^@@ -\S+ \+(\d+)(?:,\d+)? @@.*\n((?: .*\n)*)/m);
+  const root = rootOf(key.split('/')[1]);
+  return root ? fileHref(root, `${top}/${path}`, m ? Number(m[1]) + m[2].split('\n').length - 1 : 0) : '#';
 }
 
 // The diffs just opened (or changed) are filled in after a render: it leaves them alone from then
@@ -1624,6 +1645,379 @@ function diffHtml(d) {
   }).join('');
   const more = lines.length - shown.length;
   return `<div class="dls">${html}</div>${more || d.cut ? `<p class="note">The rest is not shown${more && !d.cut ? ` (${more} lines)` : ''}: run git diff in a terminal for all of it.</p>` : ''}`;
+}
+
+// ---------------------------------------------------------------- files
+// The Files view (asked for on 2026-12-22): the folder of the project on screen as a tree in the
+// side panel (a page on a phone, #/files/<id>), and a file to read in the main area, at
+// #/file/<project or session>/<path>/<line>. Nothing is edited here. A path a terminal shows opens
+// the same way (pathLinks), and the jump list finds files by name.
+
+const FILE_ICON = '<svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+
+// The folder a project's or a session's files are shown from: the project's, the one it inherits
+// included (`id` is whose it is, so its sub-projects share the tree), or, with none, the
+// session's own.
+function rootOf(id) {
+  const s = sess(id), p = proj(id) || proj(s?.project), f = folderOf(p);
+  if (f.path) return { key: `projects/${f.from.id}`, id: f.from.id, path: f.path, host: hostOf(f.from), name: f.from.name };
+  return s?.cwd ? { key: `sessions/${s.id}`, id: s.id, path: s.cwd, host: hostOf(s), name: s.label } : null;
+}
+
+// What the Files view shows: what is on screen; on a page of no project (the Inbox, a plugin's),
+// the last one.
+let lastRoot = '';
+function filesRoot() {
+  const onScreen = ['project', 't', 'sessions', 'files', 'file'].includes(route.name) && (proj(route.id) || sess(route.id));
+  const root = onScreen ? rootOf(route.id) || (route.name === 'project' ? rootOf(route.sub) : null) : rootOf(lastRoot);
+  if (onScreen) lastRoot = root?.id || '';
+  return root;
+}
+
+// A file's address: named from the folder shown when it is in it, by its full path elsewhere.
+function fileHref(root, path, line = 0) {
+  const at = path.startsWith(`${root.path}/`) ? path.slice(root.path.length + 1) : path;
+  return `#/file/${root.id}/${encodeURIComponent(at)}${Number(line) ? `/${Number(line)}` : ''}`;
+}
+
+const fileUrl = (key, what, query) => `/api/${key}/${what}?${new URLSearchParams(query)}`;
+// What a turn starting or ending there changes: the time to read a folder, a file or a diff again.
+const workStamp = key => {
+  const [kind, id] = key.split('/');
+  return (kind === 'projects' ? sessionsOf(proj(id) || { id }) : [sess(id)].filter(Boolean)).map(s => s.state + s.since).join();
+};
+
+// The folders open in each tree, kept by the server with the page's other prefs (`files.open`),
+// without those of projects and sessions that are gone.
+const openFolders = key => new Set(pref('files.open', {})[key] || []);
+function setOpenFolders(key, open) {
+  const gone = k => {
+    const id = k.split('/')[1], host = hostOf(id);
+    return !(k[0] === 'p' ? proj(id) : sess(id)) && (!host || !remoteHost(host) || remoteHost(host).state === 'online');
+  };
+  const all = Object.fromEntries(Object.entries(pref('files.open', {})).filter(([k]) => k !== key && !gone(k)));
+  if (open.size) all[key] = [...open].slice(-300);
+  setPref('files.open', all);
+}
+const above = path => path.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'));  // the folders a path is in
+
+const trees = new Map();  // root key -> { at, stamp, busy, error, dirs: { folder: { entries, count, error } }, prefix }
+
+async function loadTree(root, force = false) {
+  const t = trees.get(root.key) || { at: 0, dirs: {}, prefix: null, folder: root.path };
+  trees.set(root.key, t);
+  if (t.busy) return;
+  const open = openFolders(root.key), stamp = workStamp(root.key), old = Date.now() - t.at;
+  const want = ['', ...[...open].filter(d => above(d).every(x => open.has(x)))];
+  const fresh = t.stamp === stamp && t.folder === root.path && (document.hidden || old < 20000);
+  if (!force && ((t.error && old < 5000) || (fresh && want.every(d => t.dirs[d])))) return;
+  t.busy = true;
+  t.stamp = stamp;
+  t.folder = root.path;
+  // As many at a time as an address holds.
+  const parts = [[]];
+  let size = 0;
+  for (const d of want) {
+    const n = encodeURIComponent(JSON.stringify(d)).length + 3;
+    if (size + n > 5000 || parts.at(-1).length === 200) { parts.push([]); size = 0; }
+    parts.at(-1).push(d);
+    size += n;
+  }
+  try {
+    const got = await Promise.all(parts.map(p => api('GET', fileUrl(root.key, 'tree', { folders: JSON.stringify(p) }))));
+    t.dirs = Object.assign({}, ...got.map(r => r.dirs));
+    t.prefix = got[0].prefix;
+    t.error = '';
+  } catch (e) {
+    t.error = e.message;
+  }
+  t.at = Date.now();
+  t.busy = false;
+  render();
+}
+
+// What git says changed, by path in this tree, and the folders that hold some of it.
+function treeChanges(root, prefix) {
+  const files = new Map(), dirs = new Set(), d = changes.get(root.key)?.data;
+  if (d?.repo && prefix != null) {
+    for (const f of d.work.files) {
+      if (!f.path.startsWith(prefix)) continue;
+      const path = f.path.slice(prefix.length);
+      files.set(path, f.status);
+      above(path).forEach(x => dirs.add(x));
+    }
+  }
+  return { files, dirs };
+}
+
+function filesView() {
+  const root = filesRoot();
+  const ib = (act, title, icon) => `<button type="button" class="ib" data-act="${act}" title="${esc(title)}" aria-label="${esc(title)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></button>`;
+  const back = !wide.matches && root ? `<a class="btn ghost small" href="${proj(route.id) ? `#/project/${route.id}` : `#/t/${route.id}`}">← ${esc(short((proj(route.id) || {}).name || sess(route.id)?.label || 'Back', 24))}</a>` : '';
+  const head = `<div class="sidehead">${back || '<span>Files</span>'}<span class="spacer"></span>${root ? ib('jump', `Find a file by name (${isMac ? '⌘' : 'Ctrl'} K)`, '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>')
+    + ib('files-refresh', 'Look again now', '<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.6"/><path d="M20 4v4.6h-4.6"/>')
+    + ib('files-fold-all', 'Fold all folders', '<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>') : ''}</div>`;
+  if (!root) {
+    const p = route.name === 'project' && proj(route.id);
+    return `<div class="tree files" data-key="files">${head}<p class="empty">${p ? `${esc(p.name)} has no folder yet: give it one at the top of its page.` : 'Open a project to see its files here.'}</p></div>`;
+  }
+  loadTree(root);
+  loadChanges(root.key, workStamp(root.key));
+  const t = trees.get(root.key), open = openFolders(root.key), changed = treeChanges(root, t.prefix);
+  const here = route.name === 'file' && rootOf(route.id)?.key === root.key ? route.sub : '';
+  const rows = (folder, depth) => {
+    const d = t.dirs[folder];
+    const note = text => `<p class="empty small" style="--d:${depth}" data-key="fn-${esc(folder)}">${esc(text)}</p>`;
+    if (!d) return t.error ? '' : note('Reading…');
+    if (d.error) return note(d.error);
+    return d.entries.map(e => {
+      const path = folder ? `${folder}/${e.name}` : e.name;
+      const cls = `${e.ignored ? ' ignored' : ''}${e.link ? ' link' : ''}`;
+      if (e.dir) {
+        const on = open.has(path);
+        return `<div class="trow dir${cls}${changed.dirs.has(path) ? ' changed' : ''}" style="--d:${depth}" data-act="files-fold" data-path="${esc(path)}" data-key="fd-${esc(path)}" title="${esc(path)}">
+          <button type="button" class="tw" data-act="files-fold" data-path="${esc(path)}" aria-expanded="${on}" aria-label="${on ? 'Fold' : 'Unfold'} ${esc(e.name)}">${CHEVRON}</button>
+          <span class="tl"><span class="pico ${on ? 'open' : 'closed'}">${FOLDER_ICON}</span><span class="nm">${esc(e.name)}</span></span></div>${on ? rows(path, depth + 1) : ''}`;
+      }
+      const st = changed.files.get(path), name = CHANGE_NAMES[st] || '';
+      return `<div class="trow file${cls}${here === path ? ' sel' : ''}${st ? ` s-${st === '?' ? 'A' : esc(st)}` : ''}" style="--d:${depth}" data-key="ff-${esc(path)}">
+        <span class="tw"></span><a class="tl" href="${esc(fileHref(root, path))}" draggable="false" title="${esc(`${path}${name ? ` · ${name}` : ''}${e.ignored ? ' · ignored by git' : ''}`)}">${FILE_ICON}<span class="nm">${esc(e.name)}</span></a>
+        ${st ? `<span class="fst" aria-label="${esc(name)}">${st === '?' ? 'A' : esc(st)}</span>` : ''}</div>`;
+    }).join('') + (d.count > d.entries.length ? note(`${d.count - d.entries.length} more are not listed`) : d.entries.length ? '' : note('Empty'));
+  };
+  return `<div class="tree files" data-key="files" aria-label="Files">${head}
+    <div class="tsec" title="${esc(root.path)}"><b class="hn">${esc(showPath(root.path, root.host))}</b>${root.host ? `<span>@ ${esc(root.host)}</span>` : ''}</div>
+    ${t.error ? `<p class="empty note bad">${esc(t.error)}</p>` : ''}${rows('', 0)}</div>`;
+}
+
+// A file opened from elsewhere (a terminal, the jump list) shows in the tree: its folders unfold,
+// once, and its row scrolls into view.
+let revealed = '';
+function revealFile() {
+  if (route.name !== 'file') { revealed = ''; return; }
+  const root = rootOf(route.id), at = `${route.id}/${route.sub}`;
+  if (!root || revealed === at || !wide.matches || side !== 'files' || panelHidden() || route.sub.startsWith('/') || route.sub.startsWith('~')) return;
+  const open = openFolders(root.key), missing = above(route.sub).filter(d => !open.has(d));
+  if (missing.length) {
+    missing.forEach(d => open.add(d));
+    setOpenFolders(root.key, open);
+    loadTree(root);
+    render();
+  }
+  const row = $('#side .trow.file.sel');
+  row?.scrollIntoView({ block: 'nearest' });
+  if (row || trees.get(root.key)?.dirs[above(route.sub).at(-1) || '']) revealed = at;  // listed, with it or not: its folders can be folded again
+}
+
+// ----- one file
+
+const fileViews = new Map();  // '<key>|<path>' -> { at, stamp, data, error, busy, ver, html }
+
+async function loadFile(key, path) {
+  const id = `${key}|${path}`, f = fileViews.get(id) || { at: 0, ver: 0 }, stamp = workStamp(key);
+  fileViews.delete(id);
+  fileViews.set(id, f);  // the last one looked at is the last one dropped
+  while (fileViews.size > 12) fileViews.delete(fileViews.keys().next().value);
+  if (f.busy || (f.at && f.stamp === stamp && (document.hidden || Date.now() - f.at < 4000))) return;
+  f.busy = true;
+  f.stamp = stamp;
+  const was = f.error;
+  let news = true;
+  try {
+    const r = await api('GET', fileUrl(key, 'file', { path, known: f.data?.stamp || '' }));
+    f.error = '';
+    if (r.same) news = !!was;
+    else Object.assign(f, { data: r, html: '', ver: f.ver + 1 });
+  } catch (e) {
+    f.error = e.message;
+    news = f.error !== was;
+  }
+  f.at = Date.now();
+  f.busy = false;
+  if (news) render();
+}
+
+// Where ← and Escape go back to: the page the file was opened from.
+let fileFrom = '';
+function fileBack(id) {
+  const [name, , sub] = fileFrom.replace(/^#\/?/, '').split('/');
+  if (fileFrom) return { href: fileFrom, label: name === 't' || sub ? 'Terminal' : { files: 'Files', project: 'Project', inbox: 'Inbox' }[name] || 'Back' };
+  if (!wide.matches) return { href: `#/files/${id}`, label: 'Files' };
+  return proj(id) ? { href: `#/project/${id}`, label: 'Project' } : { href: `#/t/${id}`, label: 'Terminal' };
+}
+
+function fileView(id, path) {
+  if (!proj(id) && !sess(id)) return '<div class="page"><p class="empty">Its project or session is gone. <a href="#/projects">All projects</a></p></div>';
+  const key = `${proj(id) ? 'projects' : 'sessions'}/${id}`, host = hostOf(id);
+  loadFile(key, path);
+  const f = fileViews.get(`${key}|${path}`), d = f.data, back = fileBack(id);
+  const shown = /^[/~]/.test(path) ? showPath(path, host) : path, cut = shown.lastIndexOf('/') + 1;
+  const lines = d?.text != null ? d.text.split('\n').length - (d.text.endsWith('\n') ? 1 : 0) : 0;
+  const facts = d ? [d.text != null && !d.cut ? `${lines} line${lines === 1 ? '' : 's'}` : '', fmtSize(d.size), `changed ${clock(d.mtime)}`].filter(Boolean).join(' · ') : '';
+  return `<div class="fview"><div class="fhead">
+      <a class="btn ghost small" href="${esc(back.href)}" title="Escape">← ${back.label}</a>
+      <span class="fname" title="${esc(d?.path || path)}"><span class="muted">${esc(shown.slice(0, cut))}</span><b>${esc(shown.slice(cut))}</b></span>
+      <span class="muted small ffacts">${host ? `@ ${esc(host)} · ` : ''}${esc(facts)}</span><span class="spacer"></span>
+      ${d ? `${btn('copy', 'Copy path', { text: d.path, done: 'Path copied' }, 'small ghost')}<a class="btn small ghost" href="${esc(fileUrl(key, 'file/raw', { path, download: 1 }))}" download>Download</a>` : ''}</div>
+    ${f.error ? `<p class="note bad fnote">${esc(f.error)}</p>` : d ? '' : '<p class="note fnote">Reading…</p>'}
+    ${d && !f.error ? `<div class="fbody" tabindex="0" data-keep data-file="${esc(`${key}|${path}`)}" data-key="fb-${esc(`${key}|${path}`)}"></div>` : ''}</div>`;
+}
+
+const fmtSize = n => (n < 1000 ? `${n} B` : fmtBytes(n));
+
+// Its lines are filled in after a render, which leaves them alone from then on (data-keep): the
+// scroll and a selection last until the file itself changes.
+function fillFile() {
+  const el = view.querySelector('[data-file]'), f = el && fileViews.get(el.dataset.file);
+  if (!f?.data) return;
+  if (el._ver !== f.ver) {
+    const first = el._ver === undefined;
+    el.innerHTML = f.html ||= fileHtml(f.data, el.dataset.file);
+    el._ver = f.ver;
+    el._line = first ? undefined : 0;  // marked again, without moving
+    if (first && !dlg.open && !document.activeElement?.closest('input, textarea, select')) el.focus({ preventScroll: true });
+  }
+  if (el._line === route.line) return;
+  const move = el._line !== 0;
+  el._line = route.line;
+  el.querySelector('.fl.on')?.classList.remove('on');
+  if (!Number(route.line)) return;
+  const all = el.querySelectorAll('.fl'), row = all[Math.min(Number(route.line), all.length) - 1];
+  row?.classList.add('on');
+  if (move) row?.scrollIntoView({ block: 'center', inline: 'nearest' });
+}
+
+const FILE_COLOR_MAX = 512 * 1024;  // characters; past this, a file shows without colours
+
+function fileHtml(d, id) {
+  const [key, path] = [id.slice(0, id.indexOf('|')), id.slice(id.indexOf('|') + 1)];
+  const picture = d.image ? `<div class="fpic"><img src="${esc(fileUrl(key, 'file/raw', { path, v: d.stamp }))}" alt="${esc(path)}"></div>` : '';
+  if (d.text == null) return picture || '<p class="note fnote">A binary file: nothing to show. Download gives it to you.</p>';
+  if (!d.text) return `${picture}<p class="note fnote">An empty file.</p>`;
+  const text = d.text.replace(/\r\n?/g, '\n').replace(/\n$/, ''), lang = fileLang(d.path, text);
+  let html = '';
+  if (lang && text.length <= FILE_COLOR_MAX) {
+    if (window.hljs) {
+      try { html = hljs.highlight(text, { language: lang, ignoreIllegals: true }).value; } catch (e) { console.error('mute: colours:', e); }
+    } else loadHighlighter();
+  }
+  const rows = (html ? colouredLines(html) : esc(text).split('\n')).map((x, i) => `<div class="fl" data-n="${i + 1}">${x}</div>`).join('');
+  const more = d.cut ? `<p class="note fnote">The rest is not shown (${fmtSize(d.size)} in all): Download gives you the whole file.</p>` : '';
+  return `${picture}<div class="fls">${rows}</div>${more}`;
+}
+
+// highlight.js's spans can cover several lines: each line closes and opens again those it is in.
+function colouredLines(html) {
+  const open = [];
+  return html.split('\n').map(line => {
+    const before = open.join('');
+    for (const [tag] of line.matchAll(/<span [^>]*>|<\/span>/g)) if (tag[1] === '/') open.pop(); else open.push(tag);
+    return before + line + '</span>'.repeat(open.length);
+  });
+}
+
+// Loaded the first time a file is opened.
+let highlighter = null;
+function loadHighlighter() {
+  highlighter ||= new Promise((resolve, reject) => {
+    document.head.append(Object.assign(document.createElement('script'), { src: '/static/vendor/highlight.js', onload: resolve, onerror: reject }));
+  }).then(() => {
+    for (const f of fileViews.values()) if (f.html) Object.assign(f, { html: '', ver: f.ver + 1 });
+    fillFile();
+  }, () => { highlighter = null; });
+}
+
+// highlight.js's name for a file's language, from its name or its #! line; '' for plain text.
+const LANGS = { cfg: 'ini', conf: 'ini', service: 'ini', timer: 'ini', socket: 'ini', desktop: 'ini', editorconfig: 'ini', gitconfig: 'ini', plist: 'xml', jsonl: 'json', webmanifest: 'json',
+  env: 'bash', bashrc: 'bash', bash_profile: 'bash', profile: 'bash', zshrc: 'bash', mjs: 'javascript', cjs: 'javascript', mts: 'typescript', cts: 'typescript', pyi: 'python', txt: '', log: '', lock: '' };
+const LANG_NAMES = { makefile: 'makefile', gnumakefile: 'makefile', dockerfile: 'dockerfile', containerfile: 'dockerfile', 'cmakelists.txt': 'cmake', 'cargo.lock': 'ini', 'uv.lock': 'ini', 'poetry.lock': 'ini', 'nginx.conf': 'nginx' };
+function fileLang(path, text) {
+  const name = path.split('/').pop().toLowerCase(), ext = name.includes('.') ? name.split('.').pop() : '';
+  const lang = LANG_NAMES[name] ?? LANGS[ext] ?? (ext && /^[\w+-]+$/.test(ext) ? ext : name.startsWith('dockerfile') ? 'dockerfile' : '');
+  if (lang) return window.hljs && !hljs.getLanguage(lang) ? '' : lang;
+  const bang = text.startsWith('#!') ? text.slice(0, 200).split('\n')[0] : '';
+  return /python|\buv\b/.test(bang) ? 'python' : /\b(ba|z|da|k)?sh\b/.test(bang) ? 'bash' : /\b(node|deno|bun)\b/.test(bang) ? 'javascript' : /\bruby\b/.test(bang) ? 'ruby' : /\bperl\b/.test(bang) ? 'perl' : '';
+}
+
+// A click on a line's number puts it in the address, to come back to or to send.
+document.addEventListener('click', e => {
+  const row = e.target.closest?.('.fl'), body = row?.closest('.fbody');
+  if (!body || e.clientX - body.getBoundingClientRect().left > 58 || String(getSelection())) return;
+  body._line = row.dataset.n === route.line ? '' : row.dataset.n;  // it is on screen: marked, not moved
+  body.querySelector('.fl.on')?.classList.remove('on');
+  if (body._line) row.classList.add('on');
+  history.replaceState(null, '', `#/file/${route.id}/${encodeURIComponent(route.sub)}${body._line ? `/${body._line}` : ''}`);
+  route = parseRoute();
+});
+
+// ----- the paths a terminal shows: a link on those that are files there, which the server is
+// asked about once the pointer is on their line. A click opens the file, at the line named after
+// it (app.py:12, app.py#L12, Python's `File "app.py", line 12`); with Ctrl or ⌘, in a new tab.
+
+const PATH_WORD = /[^\s"'`()[\]{}<>|:;,*?!#\\│┃╎…“”‘’«»]+/gu;
+const PATH_LINE = /^(?::(\d+)(?::\d+)?|#L(\d+)|\((\d+)(?:,\s?\d+)?\)|["'], line (\d+))/;
+const PLAIN_NAMES = /^(makefile|dockerfile|containerfile|license|readme|justfile|gemfile|procfile|vagrantfile|jenkinsfile)$/i;
+
+// The words of the line at buffer row `y` that could be paths, and the cells they take. A line the
+// terminal wrapped is read whole.
+function pathWords(term, y) {
+  const b = term.buffer.active, at = [];
+  let from = y, to = y, text = '';
+  while (from > 0 && y - from < 20 && b.getLine(from)?.isWrapped) from--;
+  while (to - y < 20 && b.getLine(to + 1)?.isWrapped) to++;
+  for (let r = from; r <= to; r++) {
+    const line = b.getLine(r);
+    for (let x = 0; line && x < Math.min(line.length, term.cols); x++) {
+      const cell = line.getCell(x);
+      if (!cell.getWidth()) continue;  // the second half of a wide character
+      const c = cell.getChars() || ' ';
+      for (let k = 0; k < c.length; k++) at.push({ x: x + 1, y: r + 1 });
+      text += c;
+    }
+  }
+  const words = [];
+  for (const m of text.matchAll(PATH_WORD)) {
+    const name = m[0].replace(/[.=]+$/, ''), skip = Math.max(name.lastIndexOf('=') + 1, name[0] === '@' ? 1 : 0);  // --config=app.toml, Claude's @app.js
+    const word = name.slice(skip), start = m.index + skip;
+    if (!/[\p{L}\p{N}]/u.test(word) || /^[\d./-]+$/.test(word) || word.length > 1000) continue;
+    if (!word.includes('/') && !/\.[\p{L}\p{N}_-]+$/u.test(word) && !PLAIN_NAMES.test(word)) continue;
+    if (/^\w+:\/\//.test(text.slice(Math.max(0, text.lastIndexOf(' ', start) + 1), start + 1))) continue;  // part of an address
+    const line = text.slice(start + word.length).match(PATH_LINE);
+    const end = start + word.length + (line && !/^["']/.test(line[0]) ? line[0].length : 0);
+    words.push({ name: word, line: Number(line?.slice(1).find(Boolean) || 0), range: { start: at[start], end: at[end - 1] } });
+  }
+  return words.slice(0, 60);
+}
+
+// Kept for a moment only: after a cd, the same word is another file.
+const pathsSeen = new Map();  // '<session>|<word>' -> { full, until }
+async function knownPaths(sid, names) {
+  const now = Date.now(), ask = [...new Set(names)].filter(n => !(pathsSeen.get(`${sid}|${n}`)?.until > now));
+  if (ask.length) {
+    if (pathsSeen.size > 3000) pathsSeen.clear();
+    const { files } = await api('GET', fileUrl(`sessions/${sid}`, 'paths', { names: JSON.stringify(ask) }));
+    for (const n of ask) pathsSeen.set(`${sid}|${n}`, { full: files[n] || '', until: now + 1500 });
+  }
+  return n => pathsSeen.get(`${sid}|${n}`)?.full || '';
+}
+
+function pathLinks(t) {
+  const open = (e, full, line) => {
+    const root = rootOf(t.sid);
+    if (!root || t.term.hasSelection()) return;
+    const href = fileHref(root, full, line);
+    if (e.ctrlKey || e.metaKey) window.open(href, '_blank', 'noopener'); else go(href);
+  };
+  t.term.registerLinkProvider({
+    provideLinks(row, done) {
+      const words = pathWords(t.term, row - 1);
+      if (!words.length) { done(undefined); return; }
+      knownPaths(t.sid, words.map(w => w.name)).then(full => done(words.filter(w => full(w.name)).map(w => ({
+        range: w.range, text: w.name, activate: e => open(e, full(w.name), w.line),
+        hover: () => { t.pane.title = `Open ${showPath(full(w.name), hostOf(t.sid))}${w.line ? `, line ${w.line}` : ''}`; }, leave: () => { t.pane.title = ''; },
+      }))), () => done(undefined));
+    },
+  });
 }
 
 async function loadLog(pid, force = false) {
@@ -1756,6 +2150,7 @@ function openTerm(t) {
   const follow = (e, url) => { if (safeUrl(url) && !t.term.hasSelection()) window.open(url, '_blank', 'noopener'); };
   t.term.options.linkHandler = { activate: follow, hover: (e, url) => { t.pane.title = url; }, leave: () => { t.pane.title = ''; } };
   t.term.loadAddon(new WebLinksAddon.WebLinksAddon(follow));
+  pathLinks(t);
   t.term.loadAddon(new Unicode11Addon.Unicode11Addon());
   t.term.unicode.activeVersion = '11';
   t.term.open(t.pane);
@@ -2089,9 +2484,9 @@ function askText(title, label, value = '', placeholder = '') {
 // project, or a session's terminal, it starts in that folder and project; elsewhere in ~.
 
 function here() {
-  const p = route.name === 'project' && proj(route.id);
+  const p = ['project', 'files', 'file'].includes(route.name) && proj(route.id);
   if (p) return { project: p.id, cwd: folderOf(p).path, host: hostOf(p) };
-  const s = ['t', 'sessions'].includes(route.name) && sess(route.id);
+  const s = ['t', 'sessions', 'files', 'file'].includes(route.name) && sess(route.id);
   if (s) return { project: proj(s.project) ? s.project : '', cwd: s.cwd || '', host: hostOf(s) };
   return { project: '', cwd: '', host: '' };
 }
@@ -2612,7 +3007,7 @@ function jumpCommands() {
       ...(p.repo && p.branch ? [cmd(`New worktree in ${p.name}…`, 'new-worktree', { pid: p.id }, 'worktree')] : []),
       cmd(`New sub-project in ${p.name}…`, 'new-project', { parent: p.id }, 'folder'), cmd(`Settings of ${p.name}…`, 'project-settings', { pid: p.id }),
     ]),
-    cmd('Next session that needs you', 'next'), cmd('Notifications', 'bell'), cmd('Side panel on or off', 'toggle-side'),
+    cmd('Files', 'files', {}, 'folder', 'the project\'s, in the side panel'), cmd('Next session that needs you', 'next'), cmd('Notifications', 'bell'), cmd('Side panel on or off', 'toggle-side'),
     cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), cmd('Keyboard shortcuts', 'help'),
   ];
 }
@@ -2629,15 +3024,34 @@ function openJump() {
     ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.view).map(([name, spec]) => ({ href: `#/${name}`, text: spec.title || name, icon: '<span class="mico"></span>', kind: 'page' })),
   ];
   const commands = jumpCommands();
-  openDialog(`<form class="palette" data-form="jump"><input name="q" placeholder="Jump to a session or project, or type a command (> for all)" autocomplete="off" autofocus aria-label="Search"><ul></ul></form>`);
+  openDialog(`<form class="palette" data-form="jump"><input name="q" placeholder="Jump to a session, a project or a file, or type a command (> for all)" autocomplete="off" autofocus aria-label="Search"><ul></ul></form>`);
   const input = dlg.querySelector('input'), ul = dlg.querySelector('ul');
-  let sel = 0, shown = [];
+  let sel = 0, shown = [], files = [], asked = 0, timer = 0;
+  // The files of the project on screen, by name (`app.js:120` opens at a line): the server looks,
+  // a moment after the last letter.
+  const root = filesRoot();
+  const findFiles = () => {
+    clearTimeout(timer);
+    const n = ++asked, [, name, line] = input.value.trim().match(/^(.*?)(?::(\d+))?$/);
+    if (!root || name.startsWith('>') || name.length < 2) { files = []; return; }
+    timer = setTimeout(async () => {
+      const r = await api('GET', fileUrl(root.key, 'find', { q: name })).catch(() => ({ files: [] }));
+      if (n !== asked || !ul.isConnected) return;
+      const cur = shown[sel];
+      files = r.files.map(f => ({ href: fileHref(root, f, line), text: f.split('/').pop(), sub: f.split('/').slice(0, -1).join('/'), file: true,
+        icon: `<span class="mico file">${FILE_ICON}</span>`, kind: `file in ${root.name}` }));
+      draw();
+      if (sel && shown.includes(cur)) { sel = shown.indexOf(cur); draw(); }  // the one picked stays picked
+    }, 120);
+  };
   const draw = () => {
     let q = input.value.trim().toLowerCase();
     const only = q.startsWith('>');
     if (only) q = q.slice(1).trim();
     const from = only ? commands : q ? [...entries, ...commands] : entries.filter(e => e.kind !== 'page');
-    shown = !q ? from : from.map(e => ({ e, score: jumpScore(q, e) })).filter(x => x.score).sort((a, b) => b.score - a.score).map(x => x.e);
+    // A file the server found fits: just below a session or project that fits as well.
+    const fits = e => (e.file ? Math.max(jumpScore(q.replace(/:\d+$/, ''), e) - 5, 1) : jumpScore(q, e));
+    shown = !q ? from : [...from, ...(only ? [] : files)].map(e => ({ e, score: fits(e) })).filter(x => x.score).sort((a, b) => b.score - a.score).map(x => x.e);
     shown = shown.slice(0, 30);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
     ul.innerHTML = shown.map((e, i) => `<li><a href="${e.href || '#'}" data-i="${i}" class="${i === sel ? 'on' : ''}">${e.icon}<span>${esc(e.text)} <span class="muted small">${esc(e.sub)}</span></span><span class="k">${esc(e.kind)}</span></a></li>`).join('')
@@ -2649,7 +3063,7 @@ function openJump() {
     if (e?.act) ACTIONS[e.act]({ ...e.data }); else if (e) go(e.href);
   };
   takeJump = () => run(shown[sel]);
-  input.addEventListener('input', () => { sel = 0; draw(); });
+  input.addEventListener('input', () => { sel = 0; draw(); findFiles(); });
   input.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % Math.max(shown.length, 1);
@@ -2668,8 +3082,8 @@ function openJump() {
 
 function helpDialog() {
   const rows = [
-    ['g i / g p', 'Inbox / Projects'],
-    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session or project, or run a command'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'],
+    ['g i / g p / g f', 'Inbox / Projects / Files'],
+    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session, a project or a file, or run a command'], ['Escape', 'From a file, back to where it was opened'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'],
     ['j / k', 'Next / previous item in the inbox'], ['a / ⇧A / d', 'Allow / always allow / deny'], ['1 – 9', 'Pick an answer'],
     ['s', 'Snooze 10 minutes'], ['e', 'Mark a finished turn seen'], ['o', 'Open its terminal'], ['r', 'Write a reply'], ['F2 or double-click', 'Rename a project or session in the side panel'],
     ['Alt ⇧ J', 'Next session that needs you, or has finished'], ['Alt ⇧ K', 'Jump, from a terminal too'],
@@ -2777,6 +3191,19 @@ const ACTIONS = {
     if (sideHidden) setSideHidden(false); else render();
   },
   'toggle-side': () => toggleSide(),
+  'files': () => {
+    const root = filesRoot();
+    sideOrGo('files', root ? `#/files/${root.id}` : '#/projects');
+  },
+  'files-fold': d => {
+    const root = filesRoot(), open = root && openFolders(root.key);
+    if (!open) return;
+    if (!open.delete(d.path)) open.add(d.path);
+    setOpenFolders(root.key, open);
+    render();
+  },
+  'files-fold-all': () => { const root = filesRoot(); if (root) { setOpenFolders(root.key, new Set()); render(); } },
+  'files-refresh': () => { const root = filesRoot(); if (root) { loadTree(root, true); loadChanges(root.key, workStamp(root.key), true); } },
   'copy': async d => {
     try {
       await navigator.clipboard.writeText(d.text);
@@ -3358,10 +3785,12 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape' && notesOpen) { closeNotes(); return; }
+  if (e.key === 'Escape' && route.name === 'file' && !inTerm && !dlg.open && !e.target.closest?.('input, textarea, select')) { go(fileBack(route.id).href); return; }
   if (inTerm || dlg.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   const k = e.key;
   if (gPending && Date.now() - gPending < 1200) {
     gPending = 0;
+    if (k === 'f') { ACTIONS.files(); e.preventDefault(); return; }
     const to = { i: '#/inbox', p: '#/projects' }[k]
       || [...PLUGINS].filter(([name, spec]) => plug(name) && spec.key === k && spec.view).map(([name]) => `#/${name}`)[0];
     if (to) { go(to); e.preventDefault(); }
@@ -3505,7 +3934,7 @@ function learn(list, item) {
 //   badge()        a count for its activity bar button and its phone tab (0 or '' for none)
 //   afterRender()  called after each render, to start or stop what the plugin does on screen
 const PLUGINS = new Map();  // name -> spec
-const RESERVED = new Set(['inbox', 'projects', 'project', 'sessions', 't', 'explorer', 'states']);
+const RESERVED = new Set(['inbox', 'projects', 'project', 'sessions', 't', 'explorer', 'states', 'files', 'file']);
 const loadedFiles = new Set();
 
 // A registered plugin that the server still has.
