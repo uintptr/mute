@@ -35,6 +35,9 @@ h1, h2, h3 { margin: 0; font-weight: 600; }
 .cmd span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmd:hover { border-color: var(--muted); color: var(--soft); }
 .cmd kbd { margin: 0; }
+/* The jump list's key: a terminal keeps Ctrl K (it clears the screen), so there it is another. */
+.cmd .k-term, body:has(.xterm:focus-within) .cmd .k-page { display: none; }
+body:has(.xterm:focus-within) .cmd .k-term { display: inline; }
 #top .btn.small { min-height: 28px; }
 #top .bell { padding: 4px 8px; min-height: 30px; }
 
@@ -182,7 +185,7 @@ h1 .chip.pr { margin-left: 6px; }
 .kico .sdot { position: absolute; right: -3px; bottom: -2px; width: 6px; height: 6px; box-shadow: 0 0 0 2px var(--panel); }
 .kico.needs { color: var(--needs); } .kico.work { color: var(--work); } .kico.wait { color: var(--wait); } .kico.done { color: var(--done); }
 .kico.work { animation: pulse 1.6s ease-in-out infinite; }
-.c-needs { color: var(--needs); } .c-work { color: var(--work); } .c-wait { color: var(--wait); } .c-done { color: var(--done); } .c-park { color: var(--park); }
+.c-bad { color: var(--bad); } .c-needs { color: var(--needs); } .c-work { color: var(--work); } .c-wait { color: var(--wait); } .c-done { color: var(--done); } .c-park { color: var(--park); }
 
 /* ---------- main area */
 #view { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
@@ -288,6 +291,15 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 /* ---------- one project */
 .phead { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; max-width: 900px; }
 .phead h1 { font-size: 26px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+/* With a session open in the page, its head is one line; what doesn't fit is cut from the path. */
+.phead.slim { flex-direction: row; align-items: center; gap: 4px 10px; margin-bottom: 8px; max-width: none; min-width: 0; }
+.phead.slim h1 { font-size: 15px; flex: 0 1 auto; flex-wrap: nowrap; align-items: center; gap: 7px; min-width: 0; }
+.phead.slim h1 a { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phead.slim h1 .pico .ico { width: 18px; height: 18px; }
+.phead.slim > .chip, .phead.slim > .pstage, .phead.slim > .btn { flex: none; }
+.phead.slim .crumb { flex: 1 1 120px; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pstage { display: inline-flex; align-items: center; gap: 8px; }
+.pstage .track { width: 84px; }
 .cols { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
 .cols > .main { flex: 999 1 540px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .cols > .side { flex: 1 1 320px; max-width: 440px; display: flex; flex-direction: column; gap: 16px; }
@@ -317,6 +329,8 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .watch .wtitle { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .watch .wrow > .note { flex: 1 1 260px; }
 .watch .switch { font-size: 12.5px; }
+.watch .wline > .tell1 { flex: 1 1 340px; min-width: 0; }
+.wtally { white-space: nowrap; }
 .watch .switch input { width: 15px; height: 15px; }
 .watch .wchecks { flex-direction: row; flex-wrap: wrap; gap: 2px 18px; }
 .watch .wchecks .check .n { flex: none; max-width: 300px; }
@@ -326,21 +340,57 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 /* many passing checks, shown: in columns, and not taller than a third of the screen */
 .watch .passing .checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 18px; max-height: 30vh; overflow-y: auto; }
 .watch .passing .check .n { flex: 1; max-width: none; }
-.tell1 { display: flex; gap: 8px; align-items: center; }
+.tell1 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .tell1 > .note { flex: 1; }
 .tell1 input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line2); border-radius: 7px; padding: 5px 10px; color: var(--fg); }
 .tell1 input:focus { outline: 2px solid var(--work); outline-offset: -1px; border-color: transparent; }
 .tell1 select { background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; padding: 4px 8px; max-width: 180px; color: var(--fg); }
+/* Attach: the file input is there for the keyboard, under its paperclip. */
+.attach { position: relative; padding-left: 7px; padding-right: 7px; }
+.attach input[type=file] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+.attach:focus-within { outline: 2px solid var(--work); outline-offset: -1px; }
+.attached { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.attached .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
+.attached button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; }
+.attached button:hover { color: var(--fg); }
+.fileover { outline: 2px dashed var(--work); outline-offset: -3px; }
+form.fileover { border-radius: 7px; }
+/* Messages queued for an agent: under its terminal, or in its project's strip. */
+.qbar { flex: none; padding: 4px 12px; background: var(--panel); border-top: 1px solid var(--line); max-height: 30%; overflow-y: auto; }
+.qrow { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.qrow .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A phone's line (tellForm): the last thing in #view, under the page or the terminal, which
    scroll above it; #view's padding keeps it over the tabs. 16 px, or iOS zooms in on it. */
 .tellbar { flex: none; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--line); }
 .tellbar input { font-size: 16px; padding: 8px 12px; min-height: 40px; }
 .tellbar select { max-width: 110px; min-height: 40px; }
 .tellbar .btn.small { min-height: 40px; }
+.tellbar input[name=text] { min-width: 120px; }
 .todo { display: flex; gap: 10px; align-items: baseline; }
 .todo .st { width: 50px; flex: none; font-size: 12px; font-weight: 600; }
 .switch { display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 13px; cursor: pointer; }
 .switch input { width: 18px; height: 18px; accent-color: var(--needs); }
+
+/* ---------- what changed: files, and a file's diff under it */
+.changes .cardhead { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.changes .btn.on { background: var(--panel2); border-color: var(--muted); }
+.chlog { margin-bottom: 8px; }
+.chlog summary { cursor: pointer; color: var(--soft); min-height: 24px; }
+.chlog > div { padding: 2px 0 2px 14px; overflow-wrap: anywhere; }
+.chrow { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: pointer; }
+.chrow:hover { background: var(--panel2); }
+.chrow[aria-expanded=true] { background: var(--panel2); border-radius: 6px 6px 0 0; }
+.chs { flex: none; width: 12px; text-align: center; font: 600 12px var(--mono); color: var(--work); }
+.chs.s-A { color: var(--done); } .chs.s-D, .chs.s-U { color: var(--bad); }
+.chn { flex: 1; min-width: 0; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); }
+.chc { flex: none; font-variant-numeric: tabular-nums; }
+.diff { background: #000; border: 1px solid var(--line); border-radius: 0 0 8px 8px; margin-bottom: 8px; max-height: 60vh; overflow: auto; }
+.diff .note { padding: 8px 12px; margin: 0; }
+.dls { font: 12px/1.5 var(--mono); color: #D5D9DF; min-width: max-content; padding: 4px 0; tab-size: 4; }
+.dl { white-space: pre; padding-right: 12px; }
+.dl i { display: inline-block; width: 46px; margin-right: 10px; padding-right: 6px; text-align: right; font-style: normal; color: #6B7280; user-select: none; }
+.dl.add { background: #0F2A18; } .dl.del { background: #331614; }
+.dl.hunk { color: var(--muted); background: var(--panel); }
 
 /* ---------- session rows (projects page, sessions rail) */
 .rows { display: flex; flex-direction: column; }
@@ -363,17 +413,23 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .tslot { flex: 1; min-height: 0; background: #000; position: relative; }
 .tpane { position: absolute; inset: 0; padding: 6px 0 0 8px; }
 .tpane .xterm { height: 100%; }
+.tfind { position: absolute; top: 6px; right: 18px; z-index: 6; display: flex; align-items: center; gap: 4px; padding: 5px 6px; background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); }
+.tfind input { width: 190px; background: var(--bg); border: 1px solid var(--line2); border-radius: 6px; padding: 4px 8px; }
+.tfind span { min-width: 58px; text-align: center; }
+.tfind .btn { min-height: 26px; padding: 2px 8px; }
 .abar { background: #201A0A; border-top: 2px solid var(--needs); padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .abar .q { flex: 1 1 300px; min-width: 0; }
 /* A session open inside its project's page: the terminal heads the main column, as tall as
    the screen allows with the page's head above it. */
-.card.tcard { padding: 0; overflow: hidden; display: flex; flex-direction: column; height: max(320px, calc(100dvh - 330px)); }
+.card.tcard { padding: 0; overflow: hidden; display: flex; flex-direction: column; height: max(320px, calc(100dvh - 220px)); }
 .tcard .thead { border-radius: 0; }
 .tcard .tslot { flex: 1; min-height: 0; }
 /* On a wide screen, the terminal fills the height that is left under the project's strip, and
    the page itself stops scrolling. */
 @media (min-width: 1100px) {
-  .page.withterm { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 16px; }
+  .page.withterm { display: flex; flex-direction: column; overflow: hidden; padding: 10px 16px 16px; }
+  .page.withterm .cols > .main { gap: 8px; }
+  .page.withterm .card.watch { padding: 6px 10px; gap: 6px; }
   .page.withterm > .phead { flex: none; }
   .page.withterm > .cols { flex: 1; min-height: 0; flex-wrap: nowrap; align-items: stretch; }
   .page.withterm .cols > .main { min-height: 0; }
@@ -402,6 +458,8 @@ dialog pre.code { max-height: 60vh; }
 .palette input { width: 100%; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; padding: 11px 12px; }
 .palette ul { list-style: none; margin: 0; padding: 0; max-height: 50vh; overflow-y: auto; }
 .palette li a { display: flex; gap: 10px; align-items: center; padding: 9px 10px; border-radius: 8px; color: var(--fg); }
+.palette .mico { flex: none; width: 13px; display: inline-flex; justify-content: center; color: var(--muted); }
+.palette .mico svg { width: 14px; height: 14px; }
 .palette li a .k { color: var(--muted); font-size: 12px; margin-left: auto; }
 .palette li a.on, .palette li a:hover { background: var(--line); text-decoration: none; }
 /* a Folder field's list of folders (fsug in app.js), under the field or above it */
@@ -442,6 +500,7 @@ dialog pre.code { max-height: 60vh; }
   body { font-size: 14px; }
   #top { gap: 8px; padding: 0 10px; background: var(--bg); }
   #host, .jump { display: none; }
+  #toast { bottom: auto; top: calc(var(--top) + 10px); }  /* the bottom is the tell bar and the tabs */
   #activity, #side, #grip, #status { display: none !important; }
   .phone-only { display: inline-flex !important; }
   .btn { min-height: 40px; padding: 7px 14px; }

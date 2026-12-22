@@ -6,6 +6,7 @@ An IDE for LLM sessions. mute runs many Claude Code, opencode and Codex sessions
 
 - **See who needs you.** Each session says whether it needs you (a permission, a question, a plan to approve), is working, is waiting on something outside (CI, a review), or has finished.
 - **Answer from the page.** Allow, deny or pick an answer in the Inbox, with what the agent said before asking.
+- **Review from the page.** What a session changed, file by file, with the diffs, on a phone too.
 - **Projects follow their pull request**: its status, its checks, the branch's latest build. A change can wake the agent.
 - **Sessions last.** They are real terminals, and they outlive the browser, the server and a reboot, with Claude resumed in its conversation.
 - **Other computers**, over SSH, in the same page. Nothing to install there.

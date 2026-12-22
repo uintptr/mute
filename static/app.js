@@ -233,8 +233,8 @@ async function api(method, path, body) {
     r = await fetch(path, {
       method,
       redirect: 'manual',  // mute never redirects its API: a redirect is the proxy's sign-in
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      headers: body === undefined ? {} : { 'Content-Type': body instanceof Blob ? 'application/octet-stream' : 'application/json' },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
     });
   } catch {
     throw new Error('Could not reach mute: check the connection, or reload the page');
@@ -554,6 +554,7 @@ function afterRender(needs) {
   if (slot) mountTerm(slot, slot.dataset.sid);
   else activeTerm = null;
   if (route.name === 'project' && proj(route.id)) loadLog(route.id);
+  fillDiffs();
   for (const [name, spec] of PLUGINS) {
     if (!plug(name)) continue;
     try { spec.afterRender?.(); } catch (e) { console.error(`mute: plugin ${name}:`, e); }
@@ -734,6 +735,7 @@ function reviewView(s) {
   return `<h1>${esc(firstLine(s.last_message) || 'Turn finished')}</h1>
     ${s.last_prompt ? `<p class="asked">You asked: ${esc(s.last_prompt)}</p>` : ''}
     <div class="card"><div class="md">${md(s.last_message || '(It ended its turn without a message.)')}</div></div>
+    ${s.cwd ? changesCard(`sessions/${s.id}`, s.state + s.since) : ''}
     <div class="actions">${btn('seen', 'Mark seen', { sid: s.id }, 'primary', 'E')}${btn('pin', 'Park', { sid: s.id, bucket: 'parked' })}
       <span class="spacer"></span><a class="btn ghost" href="#/t/${s.id}">Open terminal<kbd>O</kbd></a></div>
     <form class="tell" data-form="send" data-sid="${s.id}" data-key="tell-send-${s.id}">
@@ -1332,6 +1334,12 @@ function projectView(pid, sid = '') {
   const passing = checkItems.filter(c => c.verdict === 'pass');
   const other = checkItems.filter(c => c.verdict !== 'pass');
   const fold = passing.length > 4;
+  // With a session open, the head and the strip are a line each (asked for on 2026-12-21: they took
+  // a third of a laptop's screen from the terminal): the PR is the head's chip, and only what
+  // failed, what still runs (a count) and a build made by hand get a line of their own.
+  const failing = checkItems.filter(c => c.verdict === 'fail'), pending = other.length - failing.length;
+  const tally = [failing.length ? `<span class="c-bad">${failing.length} failing</span>` : '', pending ? `<span class="c-work">${pending} running</span>` : '',
+    passing.length ? `<span class="c-done">${passing.length} passing</span>` : ''].filter(Boolean).join(' · ');
   const checksHtml = !checkItems.length ? '<span class="muted small">No checks reported.</span>'
     : other.map(checkRow).join('') + (fold
       ? `<details class="passing" data-key="pass-${p.id}"><summary><span class="dot done"></span> ${passing.length} passing</summary><div class="checks">${passing.map(checkRow).join('')}</div></details>`
@@ -1369,12 +1377,20 @@ function projectView(pid, sid = '') {
   const bar = target && !wide.matches ? tellForm(target, agents, true, p.id) : '';
   const tell = !target ? `<div class="tell1"><p class="note">No agent is running in this project.</p>${btn('new-session', 'Start Claude here', { project: p.id, agent: 'claude' }, 'small primary')}</div>`
     : bar ? '' : tellForm(target, agents, false, p.id);
-  const watch = `<div class="card watch" data-key="watch-${p.id}">
+  const wake = `<label class="switch" title="When on, an idle Claude session here gets the result typed in and carries on. You hear about it only if it then needs you."><input type="checkbox" data-change="wake" data-pid="${p.id}" ${p.wake ? 'checked' : ''}>${open ? 'Wake on CI' : 'Wake the agent when CI or review changes'}</label>`;
+  const waiting = agents.filter(s => s.id !== open?.id && s.queued?.length).map(s => queuedRows(s, ss.length > 1)).join('');  // the open one's are under its terminal
+  const watch = open ? `<div class="card watch" data-key="watch-${p.id}">
+      <div class="wrow wline">${tell}${tally ? `<span class="small wtally" title="The pull request's checks">${tally}</span>` : ''}
+        ${p.github ? wake + btn('refresh', 'Check now', { pid: p.id }, 'small ghost') : ''}</div>
+      ${p.gh_error ? `<p class="note">GitHub: ${esc(p.gh_error)}</p>` : ''}
+      ${failing.length ? `<div class="checks wchecks">${failing.map(checkRow).join('')}</div>` : ''}
+      ${buildRow}${waiting}</div>`
+    : `<div class="card watch" data-key="watch-${p.id}">
       <div class="wrow">${prRow}
-        <label class="switch" title="When on, an idle Claude session here gets the result typed in and carries on. You hear about it only if it then needs you."><input type="checkbox" data-change="wake" data-pid="${p.id}" ${p.wake ? 'checked' : ''}>Wake the agent when CI or review changes</label>
+        ${wake}
         ${btn('refresh', 'Check now', { pid: p.id }, 'small ghost')}</div>
       ${gh && checkItems.length ? `<div class="checks wchecks">${checksHtml}</div>` : ''}
-      ${buildRow}${tell}</div>`;
+      ${buildRow}${tell}${waiting}</div>`;
   const children = kids(p.id);
   const subs = children.length ? `<div class="card"><div class="cardhead"><b>Sub-projects</b><span class="muted small">${children.length}</span><span class="spacer"></span>${btn('new-project', 'New sub-project', { parent: p.id }, 'small')}</div>
       <div class="rows">${children.map(c => {
@@ -1383,20 +1399,31 @@ function projectView(pid, sid = '') {
         return `<a class="srow" href="#/project/${c.id}" data-key="sub-${c.id}"><span class="r1">${folderIcon(c)}<span class="lbl">${esc(c.name)}</span>
           ${n ? `<b class="badge">${n}</b>` : ''}<span class="chip ${cls}">${holder}</span></span><span class="r2">${esc(c.blocker)}</span></a>`;
       }).join('')}</div></div>` : '';
-  return `<div class="page${open ? ' withterm' : ''}">
-    <div class="phead">
-      <div class="crumb"><a href="#/projects">Projects</a>${p.host ? ` @ ${esc(p.host)}` : ''} / ${ancestors(p).map(x => `<a href="#/project/${x.id}">${esc(x.name)}</a> / `).join('')}${folderCrumb(p)}${worktreeCrumb(p)}${repoCrumb(p)}${p.branch ? ` · ${esc(p.branch)}` : ''}${alsoCrumb(p)}</div>
-      <h1>${folderIcon(p)}${esc(p.name)} <span class="chip ${(HOLDERS[p.holder] || HOLDERS.idle)[1]}">${(HOLDERS[p.holder] || HOLDERS.idle)[0]}</span>${prChip(gh)}
+  const crumbEnd = `${folderCrumb(p)}${worktreeCrumb(p)}${repoCrumb(p)}${p.branch ? ` · ${esc(p.branch)}` : ''}${alsoCrumb(p)}`;
+  const [holder, holderCls] = HOLDERS[p.holder] || HOLDERS.idle;
+  const stage = STAGES.findIndex(([k]) => k === p.stage);
+  const head = open ? `<div class="phead slim">
+      <h1>${folderIcon(p)}<a href="#/project/${p.id}" title="${esc(`${projPath(p)}: its page, with the terminal hidden`)}">${esc(p.name)}</a></h1>
+      <span class="chip ${holderCls}">${holder}</span>${prChip(gh)}
+      <div class="crumb">${p.host ? `@ ${esc(p.host)} · ` : ''}${crumbEnd}</div>
+      <span class="pstage small muted" title="Stage ${stage + 1} of ${STAGES.length}">${track(p.stage)}${esc(STAGES[stage]?.[1] || p.stage)}</span>
+      ${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}
+    </div>` : `<div class="phead">
+      <div class="crumb"><a href="#/projects">Projects</a>${p.host ? ` @ ${esc(p.host)}` : ''} / ${ancestors(p).map(x => `<a href="#/project/${x.id}">${esc(x.name)}</a> / `).join('')}${crumbEnd}</div>
+      <h1>${folderIcon(p)}${esc(p.name)} <span class="chip ${holderCls}">${holder}</span>${prChip(gh)}
         <span class="spacer"></span>${p.repo && p.branch ? btn('new-worktree', 'New worktree', { pid: p.id }, 'ghost small') : ''}${children.length ? '' : btn('new-project', 'New sub-project', { parent: p.id }, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}</h1>
       ${p.goal ? `<div class="goal">${esc(p.goal)}</div>` : ''}
       ${track(p.stage, true)}
-    </div>
+    </div>`;
+  return `<div class="page${open ? ' withterm' : ''}">
+    ${head}
     <div class="cols"><div class="main">
       ${watch}
       ${open ? `<div class="card tcard" data-key="tc-${open.id}">${termPane(open, true)}</div>` : `
       ${needs.filter(s => s.id !== open?.id).map(s => `<div class="decision" data-key="d-${s.id}"><div class="label">Waiting on you · ${age(s.since)} · ${esc(s.label)}</div>${decisionView(s, true)}</div>`).join('')}
       <div class="card"><div class="cardhead"><b>Sessions</b><span class="muted small">${ss.length}</span><span class="spacer"></span>${btn('new-shell', 'New shell', { project: p.id }, 'small')}${btn('new-session', 'New session…', { project: p.id }, 'small ghost')}</div>
         ${ss.length ? `<div class="rows" data-reorder>${ss.map(s => sessionRow(s, openHref)).join('')}</div>` : '<p class="note">No sessions yet.</p>'}</div>
+      ${folderOf(p).path ? changesCard(`projects/${p.id}`, ss.map(s => s.state + s.since).join()) : ''}
       ${subs}
       ${worktreesCard(p)}
       ${todos.length ? `<div class="card"><div class="cardhead"><b>Plan</b><span class="muted small">kept by the agent · ${todos.filter(t => t.status === 'completed').length} of ${todos.length} done</span></div>
@@ -1418,7 +1445,185 @@ function tellForm(target, agents, bar, pid = '') {
   return `<form class="tell1${bar ? ' tellbar' : ''}" data-form="send" data-sid="${esc(target.id)}" data-pid="${esc(pid)}" data-key="${bar ? 'nextbar' : 'next'}-${esc(pid || target.id)}">
       ${agents.length > 1 ? `<select data-change="send-target" data-value="${esc(target.id)}" aria-label="Which session">${agents.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select>` : ''}
       <input name="text" autocomplete="off" enterkeyhint="send" aria-label="Tell it what to do next" placeholder="Tell it what to do next${queued}">
-      <button class="btn small">Send</button></form>`;
+      <label class="btn small ghost attach" title="Attach a picture (or paste or drop one here)">${CLIP}<input type="file" accept="image/*" multiple data-attach="${esc(target.id)}" aria-label="Attach a picture"></label>
+      <button class="btn small">Send</button>${attachedRow(target.id)}</form>`;
+}
+
+// ----- files given to a session (asked for on 2026-12-21): a screenshot pasted or dropped on its
+// terminal has its path typed there, which Claude Code takes as an image; on the line above, it is
+// attached, and its path goes with the message. The browser's clipboard is not the one of the
+// computer Claude runs on, so Claude's own Ctrl+V finds nothing.
+const CLIP = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/></svg>';
+const attached = new Map();  // session id -> [{ name, path }], for its next message
+
+function attachedRow(sid) {
+  const files = attached.get(sid);
+  return files?.length ? `<div class="attached">${files.map((f, i) => `<span class="chip park">${esc(f.name)}<button type="button" data-act="detach" ${attrs({ sid, i })} aria-label="${esc(`Remove ${f.name}`)}" title="Remove">×</button></span>`).join('')}</div>` : '';
+}
+
+const keepFile = (sid, file, typed) => api('POST', `/api/sessions/${sid}/files?name=${encodeURIComponent(file.name || 'file')}${typed ? '&type=1' : ''}`, file);
+
+// Onto a terminal: kept, and its path typed there.
+async function giveFiles(sid, files) {
+  for (const file of files) {
+    toast(`Sending ${file.name || 'the file'}…`);
+    if (!await act(keepFile(sid, file, true), () => `${file.name || 'The file'} is in the terminal, not sent yet`)) return;
+  }
+  terms.get(sid)?.term?.focus();
+}
+
+// Onto the line that tells an agent what to do next: part of the message once it is sent.
+async function attachFiles(sid, files) {
+  for (const file of files) {
+    toast(`Attaching ${file.name || 'the file'}…`);
+    const r = await act(keepFile(sid, file, false), () => 'Attached: it goes with your message');
+    if (!r) return;
+    attached.set(sid, [...(attached.get(sid) || []), { name: file.name || r.name, path: r.path }]);
+    render();
+  }
+}
+
+const giveTo = (el, files) => {
+  const form = el?.closest?.('form.tell1'), slot = el?.closest?.('.tslot');
+  if (form) attachFiles(form.dataset.sid, files); else if (slot) giveFiles(slot.dataset.sid, files);
+  return !!(form || slot);
+};
+
+// Before xterm's own paste, which only knows text. Text wins when the clipboard has both (cells
+// copied from a spreadsheet come with their picture).
+document.addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length || e.clipboardData.getData('text/plain') || !giveTo(e.target, files)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+// A file dragged in from the computer. Dropped anywhere else on the page, it does nothing: the
+// browser would leave mute to show it.
+let fileOver = null;
+const fileDrag = e => !drag && [...(e.dataTransfer?.types || [])].includes('Files');
+function markFileOver(el) {
+  if (el === fileOver) return;
+  fileOver?.classList.remove('fileover');
+  fileOver = el;
+  el?.classList.add('fileover');
+}
+document.addEventListener('dragover', e => {
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  const spot = e.target.closest?.('form.tell1, .tslot') || null;
+  e.dataTransfer.dropEffect = spot ? 'copy' : 'none';
+  markFileOver(spot);
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) markFileOver(null); });
+document.addEventListener('drop', e => {
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  markFileOver(null);
+  giveTo(e.target, [...e.dataTransfer.files]);
+});
+
+// Messages waiting for an agent's turn to end, each with a way to take it back.
+function queuedRows(s, named = false) {
+  return (s.queued || []).map((text, i) => `<div class="qrow small" data-key="q-${s.id}-${i}"><span class="muted">Queued${named ? ` for ${esc(s.label)}` : ''}</span>
+    <span class="qt" title="${esc(text)}">${esc(short(text, 300))}</span><button type="button" class="btn ghost small" data-act="unqueue" ${attrs({ sid: s.id, text })} title="Take it back: it is not sent">Take back</button></div>`).join('');
+}
+
+// ----- what changed (asked for on 2026-12-21: reviewing a turn meant a terminal): the files of a
+// project's folder, or of a session's, as git sees them: not committed yet, or since the branch
+// left origin's default branch; a file's diff opens under it. Read when shown, when a session
+// there changes state, and at most every 20 s otherwise.
+const changes = new Map();  // 'projects/<id>' or 'sessions/<id>' -> { at, stamp, data, error, busy, scope, diffs }
+const DIFF_LINES = 1500;
+
+async function loadChanges(key, stamp, force = false) {
+  const c = changes.get(key) || { at: 0, diffs: new Map(), ver: 0 };
+  changes.set(key, c);
+  if (c.busy || (!force && c.stamp === stamp && (document.hidden || Date.now() - c.at < 20000))) return;
+  c.busy = true;
+  c.stamp = stamp;
+  try {
+    c.data = await api('GET', `/api/${key}/changes`);
+    c.error = '';
+    await Promise.all([...c.diffs.keys()].map(id => loadDiff(key, id)));  // the open ones follow
+  } catch (e) {
+    c.error = e.message;
+  }
+  c.at = Date.now();
+  c.busy = false;
+  render();
+}
+
+// `id`: the scope, the path and the old path, as the row's button has them.
+async function loadDiff(key, id) {
+  const c = changes.get(key), [scope, path, old] = JSON.parse(id);
+  const was = c.diffs.get(id);
+  let now;
+  try {
+    now = await api('GET', `/api/${key}/changes/diff?${new URLSearchParams({ scope, path, old })}`);
+  } catch (e) {
+    now = { diff: '', error: e.message };
+  }
+  if (!c.diffs.has(id)) return;  // closed meanwhile
+  if (!was || was.diff !== now.diff || was.error !== now.error) c.diffs.set(id, { ...now, ver: ++c.ver });
+}
+
+const CHANGE_NAMES = { M: 'Changed', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'In conflict', '?': 'New, not in git yet' };
+const plusMinus = f => f.binary ? '<span class="muted">binary</span>' : `<span class="c-done">+${f.adds}</span> <span class="c-bad">−${f.dels}</span>`;
+
+function changesCard(key, stamp) {
+  loadChanges(key, stamp);
+  const c = changes.get(key), d = c.data;
+  if (!d) return c.error ? `<div class="card" data-key="chg-${key}"><div class="cardhead"><b>Changes</b></div><p class="note bad">${esc(c.error)}</p></div>` : '';
+  if (!d.repo) return '';
+  const scope = d.branch && (c.scope || (d.work.count ? 'work' : 'branch')) === 'branch' ? 'branch' : 'work';
+  const part = d[scope];
+  const tab = (to, label) => `<button type="button" class="btn small${scope === to ? ' on' : ' ghost'}" aria-pressed="${scope === to}" data-act="changes-scope" ${attrs({ key, to })}>${esc(label)}</button>`;
+  const rows = part.files.map(f => {
+    const id = JSON.stringify([scope, f.path, f.old]), open = c.diffs.get(id);
+    const cut = f.path.lastIndexOf('/') + 1;
+    return `<div class="chf" data-key="chf-${esc(id)}"><button type="button" class="chrow" data-act="diff" ${attrs({ key, id })} aria-expanded="${!!open}" title="${esc(`${CHANGE_NAMES[f.status] || f.status}: ${f.old ? `${f.old} → ` : ''}${f.path}`)}">
+        <span class="chs s-${f.status === '?' ? 'A' : esc(f.status)}">${f.status === '?' ? 'A' : esc(f.status)}</span><span class="chn"><span class="muted">${esc(f.path.slice(0, cut))}</span>${esc(f.path.slice(cut))}</span><span class="small chc">${plusMinus(f)}</span></button>
+      ${open ? `<div class="diff" data-keep data-diff data-key="diff-${open.ver}" ${attrs({ chg: key, id })}></div>` : ''}</div>`;
+  }).join('');
+  return `<div class="card changes" data-key="chg-${key}"><div class="cardhead"><b>Changes</b><span class="small">${part.count ? `${part.count} file${part.count > 1 ? 's' : ''} ${plusMinus(part)}` : ''}</span><span class="spacer"></span>
+      ${d.branch ? `<span class="btnrow">${tab('work', `Uncommitted ${d.work.count}`)}${tab('branch', `Since ${d.branch.base} ${d.branch.count}`)}</span>` : ''}
+      <button type="button" class="btn small ghost" data-act="changes-refresh" ${attrs({ key })} title="Look again now">Refresh</button></div>
+    ${c.error ? `<p class="note bad">${esc(c.error)}</p>` : ''}
+    ${scope === 'branch' ? `<details class="chlog"><summary class="small">${part.commit_count} commit${part.commit_count > 1 ? 's' : ''}</summary>${part.commits.map(x => `<div class="small"><code>${esc(x.sha)}</code> ${esc(x.subject)} <span class="muted">${clock(x.t)}</span></div>`).join('')}${part.commit_count > part.commits.length ? `<div class="small muted">and ${part.commit_count - part.commits.length} older</div>` : ''}</details>` : ''}
+    ${rows || `<p class="note">Nothing ${scope === 'work' ? 'uncommitted' : 'changed'} in its folder.</p>`}
+    ${part.count > part.files.length ? `<p class="note">${part.count - part.files.length} more files are not listed.</p>` : ''}</div>`;
+}
+
+// The diffs just opened (or changed) are filled in after a render: it leaves them alone from then
+// on (data-keep), scroll and all, however long they are.
+function fillDiffs() {
+  for (const el of $$('[data-diff]')) {
+    if (!el.firstChild) el.innerHTML = diffHtml(changes.get(el.dataset.chg)?.diffs.get(el.dataset.id));
+  }
+}
+
+function diffHtml(d) {
+  if (!d) return '';
+  if (d.error) return `<p class="note bad">${esc(d.error)}</p>`;
+  const all = d.diff.replace(/\n$/, '').split('\n');
+  const from = all.findIndex(x => x.startsWith('@@'));
+  if (from < 0) {
+    return `<p class="note">${/^Binary files /m.test(d.diff) ? 'A binary file: nothing to show.' : /^rename from /m.test(d.diff) ? 'Renamed; its content did not change.'
+      : /^(old|new) mode /m.test(d.diff) ? 'Only its permissions changed.' : /^(new|deleted) file /m.test(d.diff) ? 'An empty file.' : 'No difference any more.'}</p>`;
+  }
+  let a = 0, b = 0;
+  const lines = all.slice(from), shown = lines.slice(0, DIFF_LINES);
+  const html = shown.map(x => {
+    const hunk = x.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/);
+    if (hunk) { a = +hunk[1]; b = +hunk[2]; return `<div class="dl hunk"><i></i>${esc(hunk[3].trim()) || '⋯'}</div>`; }
+    const k = x[0];
+    if (k === '\\') return `<div class="dl hunk"><i></i>${esc(x.slice(2))}</div>`;
+    const n = k === '-' ? a++ : k === '+' ? b++ : (a++, b++);
+    return `<div class="dl${k === '+' ? ' add' : k === '-' ? ' del' : ''}"><i>${n}</i>${esc(x) || ' '}</div>`;
+  }).join('');
+  const more = lines.length - shown.length;
+  return `<div class="dls">${html}</div>${more || d.cut ? `<p class="note">The rest is not shown${more && !d.cut ? ` (${more} lines)` : ''}: run git diff in a terminal for all of it.</p>` : ''}`;
 }
 
 async function loadLog(pid, force = false) {
@@ -1431,7 +1636,9 @@ async function loadLog(pid, force = false) {
     cur.at = Date.now();
     if (route.name === 'project' && route.id === pid) {
       // The whole page, the session open in it included, or its terminal would go.
+      area = 'view';  // render() leaves it on the side panel
       patch(view, projectView(pid, route.sub));
+      fillDiffs();
       for (const sel of $$('select[data-value]')) sel.value = sel.dataset.value;
     }
   } catch { /* the next update retries */ } finally {
@@ -1489,7 +1696,8 @@ function termPane(s, embedded = false) {
     bar = `<div class="abar"><div class="q"><b>${esc(needTitle(n))}</b><div>${esc(sub)}</div></div>${buttons}
       ${btn('snooze', 'Snooze', { sid: s.id, minutes: 10 }, 'ghost')}${btn('next', 'Next', {}, 'ghost')}</div>`;
   }  // a finished turn shows no bar: the terminal shows it (the user asked, 2026-12-15)
-  return `${head}<div class="tslot" id="tslot" data-keep data-sid="${s.id}" data-key="slot-${s.id}"></div>${bar}`;
+  const queued = s.queued?.length ? `<div class="qbar">${queuedRows(s)}</div>` : '';
+  return `${head}<div class="tslot" id="tslot" data-keep data-sid="${s.id}" data-key="slot-${s.id}"></div>${queued}${bar}`;
 }
 
 // ---------------------------------------------------------------- terminals
@@ -1543,6 +1751,11 @@ function openTerm(t) {
   });
   t.fit = new FitAddon.FitAddon();
   t.term.loadAddon(t.fit);
+  // Links, in a new tab: addresses as they are written, and the ones a program names (OSC 8, whose
+  // text can say anything, so the address shows on hover). Not when the click ends a selection.
+  const follow = (e, url) => { if (safeUrl(url) && !t.term.hasSelection()) window.open(url, '_blank', 'noopener'); };
+  t.term.options.linkHandler = { activate: follow, hover: (e, url) => { t.pane.title = url; }, leave: () => { t.pane.title = ''; } };
+  t.term.loadAddon(new WebLinksAddon.WebLinksAddon(follow));
   t.term.loadAddon(new Unicode11Addon.Unicode11Addon());
   t.term.unicode.activeVersion = '11';
   t.term.open(t.pane);
@@ -1560,7 +1773,7 @@ function openTerm(t) {
   t.term.onResize(({ cols, rows }) => sendResize(t, cols, rows));
   // Copy on select, as in webterm: on mouseup, while the browser still counts the click.
   t.pane.addEventListener('mousedown', e => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.target.closest('.tfind')) return;
     document.addEventListener('mouseup', () => { if (t.term?.hasSelection()) copyText(t, t.term.getSelection()); }, { once: true });
   }, true);
   t.pane.addEventListener('pointerdown', () => markSeen(t.sid), true);  // a click in it: its turn is seen
@@ -1661,6 +1874,15 @@ function termKeys(t, e) {
     e.preventDefault();
     return false;
   }
+  if (e.code === 'KeyF' && !e.altKey && (e.ctrlKey ? e.shiftKey && !e.metaKey : isMac && e.metaKey && !e.shiftKey)) {
+    openFind(t);
+    e.preventDefault();
+    return false;
+  }
+  // In an agent, Ctrl+V pastes from this browser, a screenshot included: the program would look at
+  // the clipboard of the computer it runs on. A shell keeps it (quoted insert, vim's blocks). On a
+  // Mac the browser pastes with ⌘V.
+  if (e.code === 'KeyV' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !isMac && sess(t.sid)?.agent) return false;
   if (!(e.altKey && e.shiftKey) || e.ctrlKey || e.metaKey) return true;
   const keys = {
     KeyI: () => go('#/inbox'), KeyP: () => sideOrGo('explorer', '#/projects'),
@@ -1671,6 +1893,43 @@ function termKeys(t, e) {
   keys[e.code]();
   e.preventDefault();
   return false;
+}
+
+// Find in a terminal, scrollback included: from the bottom up, as what you look for just went by.
+function openFind(t) {
+  if (!t.search) {
+    t.search = new SearchAddon.SearchAddon();
+    t.term.loadAddon(t.search);
+    const el = t.find = document.createElement('div');
+    el.className = 'tfind';
+    el.innerHTML = `<input aria-label="Find in this terminal" placeholder="Find" autocomplete="off" spellcheck="false"><span class="small muted" aria-live="polite"></span>
+      <button type="button" class="btn ghost small" data-find="up" title="The one before (Enter)" aria-label="The one before">↑</button><button type="button" class="btn ghost small" data-find="down" title="The one after (Shift+Enter)" aria-label="The one after">↓</button><button type="button" class="btn ghost small" data-find="close" title="Close (Escape)" aria-label="Close">×</button>`;
+    t.pane.append(el);
+    const input = el.querySelector('input'), count = el.querySelector('span');
+    const opts = { decorations: { matchBackground: '#4A3A10', matchOverviewRuler: '#F5B83D', activeMatchBackground: '#A06A00', activeMatchColorOverviewRuler: '#FFFFFF' } };
+    const find = t.findNow = up => { if (input.value) t.search[up ? 'findPrevious' : 'findNext'](input.value, opts); };
+    const close = () => { el.hidden = true; t.search.clearDecorations(); t.term.clearSelection(); t.term.focus(); };
+    t.search.onDidChangeResults(({ resultIndex: i, resultCount: n }) => { count.textContent = !input.value ? '' : !n ? 'None' : i < 0 ? `${n}+` : `${i + 1} of ${n}`; });
+    input.addEventListener('input', () => {
+      t.term.clearSelection();  // from the bottom again, not from the match of what was typed so far
+      if (input.value) find(true); else { t.search.clearDecorations(); count.textContent = ''; }
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target === input) { e.preventDefault(); find(!e.shiftKey); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    });
+    el.addEventListener('click', e => {
+      const b = e.target.closest('[data-find]')?.dataset.find;
+      if (b === 'close') close(); else if (b) { find(b === 'up'); input.focus(); }
+    });
+  }
+  t.find.hidden = false;
+  const input = t.find.querySelector('input'), picked = t.term.getSelection();
+  if (picked && !picked.includes('\n')) input.value = picked;
+  input.focus();
+  input.select();
+  t.term.clearSelection();
+  t.findNow(true);
 }
 
 // From a terminal on a wide screen, show that side view and keep the terminal; elsewhere, go.
@@ -1704,12 +1963,14 @@ function touchScroll(t) {
   t.pane.addEventListener('touchend', () => { lastY = null; });
 }
 
+// The next session that needs you, or else whose finished turn you haven't seen: its terminal,
+// where the Explorer opens it (it went to the Inbox from a project's page until 2026-12-21). In
+// the Inbox, its next item.
 function nextNeeding() {
-  const { decisions } = inbox();
-  if (!decisions.length) { toast('Nothing needs you.'); return; }
-  const i = decisions.findIndex(s => s.id === (route.id || activeTerm));
-  const next = decisions[(i + 1) % decisions.length];
-  go(route.name === 't' || route.name === 'sessions' ? `#/${route.name}/${next.id}` : `#/inbox/${next.id}`);
+  const { decisions, review } = inbox(), items = [...decisions, ...review];
+  if (!items.length) { toast('Nothing needs you.'); return; }
+  const next = items[(items.findIndex(s => s.id === (route.name === 'project' ? route.sub : route.id)) + 1) % items.length];
+  go(route.name === 'inbox' ? `#/inbox/${next.id}` : openHref(next));
 }
 
 // ---------------------------------------------------------------- notifications (the bell)
@@ -1793,7 +2054,7 @@ function openDialog(html, cls = '') {
 }
 
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });  // click on the backdrop
-dlg.addEventListener('close', () => { if (activeTerm && route.name !== 'inbox') terms.get(activeTerm)?.term?.focus(); });
+dlg.addEventListener('close', () => { if (activeTerm && route.name !== 'inbox' && !document.activeElement?.closest('.tfind')) terms.get(activeTerm)?.term?.focus(); });
 
 // Calls fn once this dialog closes. The close event of a dialog it replaced (dlg.close()
 // then openDialog() in one go) arrives later, while this one is open: that is not its answer.
@@ -2306,21 +2567,88 @@ async function checkLogDialog(pid, url) {
   }
 }
 
-function openJump() {
-  const entries = [
-    ...S.sessions.map(s => ({ href: openHref(s), text: s.label, sub: lineFor(s), icon: kindIcon(s), kind: (proj(s.project)?.name || 'session') + (s.host ? ` @ ${s.host}` : '') })),
-    ...S.projects.map(p => ({ href: `#/project/${p.id}`, text: p.name, sub: p.blocker, cls: (HOLDERS[p.holder] || HOLDERS.idle)[1], kind: `project${p.host ? ` @ ${p.host}` : ''}` })),
+// How well typed text fits an entry; 0 when it doesn't. Every word typed must be found: at the
+// start of a word, inside one, in what the entry says besides its name, or, from four letters on,
+// one letter away from the start of a word of its name ("relase"; two from eight on).
+function jumpScore(q, e) {
+  const name = e.text.toLowerCase(), words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean), rest = `${e.kind} ${e.sub || ''}`.toLowerCase();
+  let score = 0;
+  for (const w of q.split(/\s+/).filter(Boolean)) {
+    const fit = words.some(x => x.startsWith(w)) ? 100 : name.includes(w) ? 80 : rest.includes(w) ? 40
+      : w.length >= 4 && words.some(x => slipped(w, x) <= (w.length >= 8 ? 2 : 1)) ? 20 : 0;
+    if (!fit) return 0;
+    score += fit;
+  }
+  return score + (name === q ? 50 : 0);
+}
+
+// Letters wrong, missing, added or swapped between `w` and the nearest start of `word`.
+function slipped(w, word) {
+  let before = [], last = Array.from({ length: word.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= w.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= word.length; j++) {
+      row[j] = Math.min(last[j] + 1, row[j - 1] + 1, last[j - 1] + (w[i - 1] === word[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && w[i - 1] === word[j - 2] && w[i - 2] === word[j - 1]) row[j] = Math.min(row[j], before[j - 2] + 1);
+    }
+    before = last;
+    last = row;
+  }
+  return Math.min(...last);
+}
+
+// What the jump list does besides jumping: the page's buttons and menus, by name. They show once
+// something is typed; > alone lists them all.
+function jumpCommands() {
+  const cmd = (text, act, data = {}, icon = '', sub = '') => ({ text, act, data, icon: icon ? `<span class="mico ${icon}">${MENU_ICONS[icon]}</span>` : '<span class="mico"></span>', kind: 'command', sub });
+  const s = sess(route.name === 'project' ? route.sub : route.id), t = activeTerm;
+  return [
+    ...(t ? [cmd('Find in this terminal', 'find')] : []),
+    ...(s ? [cmd(`Rename ${s.label}…`, 'rename', { sid: s.id }), s.pin ? cmd(`Back from ${s.pin.bucket}`, 'unpin', { sid: s.id }) : cmd(`${s.label}: waiting on…`, 'pin-waiting', { sid: s.id }),
+      cmd(`Close ${s.label}…`, 'kill', { sid: s.id })] : []),
+    cmd('New shell', 'new-shell', {}, 'shell', hereText()), cmd('New session…', 'new-session', {}, 'agent', hereText()), cmd('New project…', 'new-project', {}, 'folder'),
+    ...S.projects.flatMap(p => [
+      cmd(`New shell in ${p.name}`, 'new-shell', { project: p.id }, 'shell'), cmd(`New session in ${p.name}…`, 'new-session', { project: p.id }, 'agent'),
+      ...(p.repo && p.branch ? [cmd(`New worktree in ${p.name}…`, 'new-worktree', { pid: p.id }, 'worktree')] : []),
+      cmd(`New sub-project in ${p.name}…`, 'new-project', { parent: p.id }, 'folder'), cmd(`Settings of ${p.name}…`, 'project-settings', { pid: p.id }),
+    ]),
+    cmd('Next session that needs you', 'next'), cmd('Notifications', 'bell'), cmd('Side panel on or off', 'toggle-side'),
+    cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), cmd('Keyboard shortcuts', 'help'),
   ];
-  openDialog(`<form class="palette" data-form="jump"><input name="q" placeholder="Jump to a session or project" autocomplete="off" autofocus aria-label="Search"><ul></ul></form>`);
+}
+
+let takeJump = () => {};  // Enter in the jump list
+
+function openJump() {
+  // What needs you first, then finished turns not seen, then the most recent.
+  const first = s => s.bucket === 'needs' ? 0 : toReview(s) ? 1 : 2;
+  const entries = [
+    ...[...S.sessions].sort((a, b) => first(a) - first(b) || b.since - a.since).map(s => ({ href: openHref(s), text: s.label, sub: lineFor(s), icon: kindIcon(s), kind: (proj(s.project)?.name || 'session') + (s.host ? ` @ ${s.host}` : '') })),
+    ...S.projects.map(p => ({ href: `#/project/${p.id}`, text: p.name, sub: p.blocker, icon: `<span class="dot ${(HOLDERS[p.holder] || HOLDERS.idle)[1]}"></span>`, kind: `project${p.host ? ` @ ${p.host}` : ''}` })),
+    { href: '#/inbox', text: 'Inbox', icon: '<span class="mico"></span>', kind: 'page' }, { href: '#/projects', text: 'Projects', icon: '<span class="mico"></span>', kind: 'page' },
+    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.view).map(([name, spec]) => ({ href: `#/${name}`, text: spec.title || name, icon: '<span class="mico"></span>', kind: 'page' })),
+  ];
+  const commands = jumpCommands();
+  openDialog(`<form class="palette" data-form="jump"><input name="q" placeholder="Jump to a session or project, or type a command (> for all)" autocomplete="off" autofocus aria-label="Search"><ul></ul></form>`);
   const input = dlg.querySelector('input'), ul = dlg.querySelector('ul');
   let sel = 0, shown = [];
   const draw = () => {
-    const q = input.value.trim().toLowerCase();
-    shown = entries.filter(e => !q || `${e.text} ${e.sub} ${e.kind}`.toLowerCase().includes(q)).slice(0, 30);
+    let q = input.value.trim().toLowerCase();
+    const only = q.startsWith('>');
+    if (only) q = q.slice(1).trim();
+    const from = only ? commands : q ? [...entries, ...commands] : entries.filter(e => e.kind !== 'page');
+    shown = !q ? from : from.map(e => ({ e, score: jumpScore(q, e) })).filter(x => x.score).sort((a, b) => b.score - a.score).map(x => x.e);
+    shown = shown.slice(0, 30);
     sel = Math.min(sel, Math.max(0, shown.length - 1));
-    ul.innerHTML = shown.map((e, i) => `<li><a href="${e.href}" class="${i === sel ? 'on' : ''}">${e.icon || `<span class="dot ${e.cls}"></span>`}<span>${esc(e.text)} <span class="muted small">${esc(e.sub)}</span></span><span class="k">${esc(e.kind)}</span></a></li>`).join('')
+    ul.innerHTML = shown.map((e, i) => `<li><a href="${e.href || '#'}" data-i="${i}" class="${i === sel ? 'on' : ''}">${e.icon}<span>${esc(e.text)} <span class="muted small">${esc(e.sub)}</span></span><span class="k">${esc(e.kind)}</span></a></li>`).join('')
       || '<li class="empty">Nothing matches.</li>';
+    ul.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   };
+  const run = e => {
+    dlg.close();
+    if (e?.act) ACTIONS[e.act]({ ...e.data }); else if (e) go(e.href);
+  };
+  takeJump = () => run(shown[sel]);
   input.addEventListener('input', () => { sel = 0; draw(); });
   input.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2329,18 +2657,24 @@ function openJump() {
       e.preventDefault();
     }
   });
-  ul.addEventListener('click', e => { if (e.target.closest('a')) dlg.close(); });
+  ul.addEventListener('click', e => {
+    const a = e.target.closest('a');
+    if (!a) return;
+    const entry = shown[a.dataset.i];
+    if (entry?.act) { e.preventDefault(); run(entry); } else dlg.close();
+  });
   draw();
 }
 
 function helpDialog() {
   const rows = [
     ['g i / g p', 'Inbox / Projects'],
-    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session or project'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'],
+    ...[...PLUGINS].filter(([name, spec]) => plug(name) && spec.key).map(([name, spec]) => [`g ${spec.key}`, spec.title || name]), ['Ctrl K or /', 'Jump to a session or project, or run a command'], ['n', 'New session… (Claude, a prompt, an earlier conversation)'], ['Alt ⇧ T', 'New shell, next to what is on screen'], ['Alt ⇧ F', 'Side panel on / off'], ['b', 'Notifications'],
     ['j / k', 'Next / previous item in the inbox'], ['a / ⇧A / d', 'Allow / always allow / deny'], ['1 – 9', 'Pick an answer'],
     ['s', 'Snooze 10 minutes'], ['e', 'Mark a finished turn seen'], ['o', 'Open its terminal'], ['r', 'Write a reply'], ['F2 or double-click', 'Rename a project or session in the side panel'],
-    ['In a terminal:', ''], ['Alt ⇧ I / P', 'Inbox / Explorer'], ['Alt ⇧ J', 'Next session that needs you'],
-    ['Alt ⇧ K', 'Jump'], ['Alt ⇧ B', 'Notifications'], ['Ctrl K', 'Clear the screen'], ['Ctrl ⇧ C', 'Copy'],
+    ['Alt ⇧ J', 'Next session that needs you, or has finished'], ['Alt ⇧ K', 'Jump, from a terminal too'],
+    ['In a terminal:', ''], ['Alt ⇧ I / P', 'Inbox / Explorer'], [isMac ? '⌘ F' : 'Ctrl ⇧ F', 'Find'],
+    [isMac ? '⌘ V' : 'Ctrl V', 'Paste, a screenshot too (in an agent)'], ['Alt ⇧ B', 'Notifications'], ['Ctrl K', 'Clear the screen'], ['Ctrl ⇧ C', 'Copy'],
   ];
   openDialog(`<form method="dialog"><h2>Keys</h2><table class="help">${rows.map(([k, v]) => `<tr><td>${v ? `<kbd>${esc(k)}</kbd>` : `<b>${esc(k)}</b>`}</td><td>${esc(v)}</td></tr>`).join('')}</table>
     <div class="buttons"><button class="btn primary" value="ok" autofocus>Close</button></div></form>`);
@@ -2518,6 +2852,19 @@ const ACTIONS = {
   'notes-all-read': () => act(api('PATCH', '/api/notifications', { read: true, ids: 'all' })),
   'notes-clear': () => act(api('PATCH', '/api/notifications', { clear: true })),
   'help': () => helpDialog(),
+  'find': () => { const t = terms.get(activeTerm); if (t?.term) openFind(t); },
+  'unqueue': d => act(api('PATCH', `/api/sessions/${d.sid}`, { unqueue: d.text }), 'Taken back'),
+  'detach': d => { attached.set(d.sid, (attached.get(d.sid) || []).filter((_, i) => i !== Number(d.i))); render(); },
+  'changes-scope': d => { changes.get(d.key).scope = d.to; render(); },
+  'changes-refresh': d => loadChanges(d.key, changes.get(d.key)?.stamp, true),
+  'diff': async d => {
+    const c = changes.get(d.key);
+    if (!c.diffs.delete(d.id)) {
+      c.diffs.set(d.id, null);
+      await loadDiff(d.key, d.id);
+    }
+    render();
+  },
 };
 
 document.addEventListener('click', e => {
@@ -2552,6 +2899,10 @@ document.addEventListener('click', e => {
 
 document.addEventListener('change', e => {
   const el = e.target;
+  if (el.dataset.attach) {
+    attachFiles(el.dataset.attach, [...el.files]);
+    el.value = '';  // the same one can be picked again
+  }
   if (el.dataset.change === 'color') {
     act(api('PATCH', el.dataset.sid ? `/api/sessions/${el.dataset.sid}` : `/api/projects/${el.dataset.pid}`, { color: el.value }), 'Colour set');
     closeMenu();
@@ -2582,9 +2933,16 @@ document.addEventListener('submit', async e => {
   const sid = form.dataset.sid;
   switch (kind) {
     case 'send': {
-      if (!f.text?.trim()) return;
-      const r = await act(api('POST', `/api/sessions/${sid}/send`, { text: f.text }), x => x.queued ? 'Queued until its turn ends' : 'Sent');
-      if (r) form.reset();
+      const files = attached.get(sid) || [];
+      const text = [f.text?.trim(), ...files.map(x => x.path)].filter(Boolean).join(' ');
+      if (!text) return;
+      const r = await act(api('POST', `/api/sessions/${sid}/send`, { text }), x => x.queued ? 'Queued until its turn ends' : 'Sent');
+      if (!r) break;
+      form.reset();
+      if (files.length) {  // one attached meanwhile stays, for the next message
+        attached.set(sid, (attached.get(sid) || []).filter(x => !files.includes(x)));
+        render();
+      }
       break;
     }
     case 'deny-with':
@@ -2599,9 +2957,7 @@ document.addEventListener('submit', async e => {
       break;
     }
     case 'jump': {
-      const a = dlg.querySelector('a.on');
-      dlg.close();
-      if (a) go(a.getAttribute('href'));
+      takeJump();
       break;
     }
     case 'new-session': {
@@ -2993,10 +3349,12 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape' && menu) { closeMenu(); return; }
   // Alt+Shift+T and Alt+Shift+F work everywhere, as in webterm (in a terminal, termKeys has them), but not while typing.
-  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyT' || e.code === 'KeyF') && !inTerm && !dlg.open
+  // Alt+Shift+J and K too, so going through what needs you doesn't depend on where the focus is.
+  const anywhere = { KeyT: () => newShell(), KeyF: toggleSide, KeyJ: nextNeeding, KeyK: openJump }[e.code];
+  if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && anywhere && !inTerm && !dlg.open
       && !e.target.closest?.('input, textarea, select, [contenteditable]')) {
     e.preventDefault();
-    if (e.code === 'KeyT') newShell(); else toggleSide();
+    anywhere();
     return;
   }
   if (e.key === 'Escape' && notesOpen) { closeNotes(); return; }

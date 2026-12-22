@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 
 import aiohttp
 
@@ -200,6 +201,14 @@ check("it is kept full screen there", r.get("full") is True, r)
 check("full must be true or false", call("PATCH", f"/api/sessions/{sid}", {"full": "yes"}).get("error") == 400)
 x = wait_for("full screen here", lambda: next((s for s in state()["sessions"] if s["id"] == sid and s.get("full") is True), None))
 check("and it shows here", bool(x))
+# -- a file given to a session there: over 1 MB, as aiohttp's own limit is, and kept on that computer
+blob = os.urandom(3 << 20)
+req = urllib.request.Request(f"{U}/api/sessions/{sid}/files?name=far%20shot.png&type=1", method="POST", data=blob, headers={"Content-Type": "application/octet-stream"})
+r = json.load(urllib.request.urlopen(req, timeout=60))
+check("a file for a session there is kept there", r["path"].startswith(os.path.join(h["home"], ".mute-far")) and open(r["path"], "rb").read() == blob, r["path"])
+time.sleep(0.8)
+check("and its path typed there", r["name"] in "".join(call("GET", f"/api/sessions/{sid}/screen")["lines"]).replace(" ", ""))
+call("POST", f"/api/sessions/{sid}/send", {"text": "|| true"})  # the line it is on, done with
 log = call("GET", f"/api/projects/{pid}/log")
 check("its project log, with sessions as @", isinstance(log, list) and any(e.get("session") == sid for e in log), log[:2])
 folders = call("GET", "/api/folders?host=fakebox")
@@ -232,6 +241,13 @@ check("the repo's Worktrees list there, its project's id tagged", isinstance(lst
       and lst[0].get("path") == far_wt and lst[0].get("project") == wt.get("id"), lst)
 r = call("GET", f"/api/projects/{rp['id']}/worktrees/size?path={far_wt}")
 check("its size, measured there", isinstance(r.get("size"), int) and r["size"] > 0, r)
+with open(os.path.join(far_wt, "from-there.txt"), "w") as f:
+    f.write("hello\nthere\n")
+r = call("GET", f"/api/projects/{wt['id']}/changes")
+check("what changed in a project there", [(x["path"], x["adds"]) for x in r.get("work", {}).get("files", [])] == [("from-there.txt", 2)], r)
+r = call("GET", f"/api/projects/{wt['id']}/changes/diff?path=from-there.txt&scope=work")
+check("and a file's diff", "+hello" in r.get("diff", ""), r)
+os.unlink(os.path.join(far_wt, "from-there.txt"))
 r = call("DELETE", f"/api/projects/{wt.get('id')}?worktree=1&close=1")
 check("and removed there with its project", r.get("id") == wt.get("id") and not os.path.exists(far_wt)
       and r.get("worktree", {}).get("folder") == far_wt, r)

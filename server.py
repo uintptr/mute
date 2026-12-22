@@ -966,13 +966,29 @@ class Session:
         self.set_state("idle")
         self.add_log("agent", why)
 
+    async def type_message(self, text: str) -> None:
+        """Type a message and enter it. Claude Code takes a path pasted on its own as an image, but
+        one within other text as text, and then asks to read it: so files given to this session
+        from the page (keep_file) are pasted one by one, and what is written around them apart."""
+        if not self.term:
+            return
+        parts = re.split(rf"({re.escape(str(STATE / 'files' / self.id))}/[A-Za-z0-9._-]+)", text)
+        if len(parts) == 1 or "claude" not in (self.agent, self.fg_agent) or not self.term.bracketed_paste():
+            await self.term.type_text(text)
+            return
+        for i, part in enumerate(parts):
+            if part.strip():
+                await self.term.type_text(part.strip() + " ", enter=False)
+                await asyncio.sleep(0.5 if i % 2 else 0.1)  # it reads the file before it shows [Image #1]
+        await self.term.type_text("")  # Enter
+
     async def deliver_queued(self) -> None:
         await asyncio.sleep(0.5)
         if self.queued and self.term and self.state in ("done", "idle"):
             text = self.queued.pop(0)
             self.add_log("you", f"(queued) {text}")
             self.armed = True
-            await self.term.type_text(text)
+            await self.type_message(text)
             Bus.changed()
 
     def scan(self, procs: dict[int, tuple[int, int, int, str]]) -> None:
@@ -2530,6 +2546,154 @@ def load_plugins() -> None:
         log.info("plugin %s loaded from %s", name, tilde(str(path)))
 
 
+# ---------------------------------------------------------------- what changed
+
+# The folder of a project or a session as git sees it: the files changed since the last commit,
+# those changed since the branch left origin's default branch, and each one's diff (asked for on
+# 2026-12-21, to review an agent's work from the page, on a phone too). It only reads.
+
+CHANGES_MAX = 300           # files listed for each of the two
+DIFF_MAX = 400 * 1024       # bytes of one file's diff
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # git's, for a repo with no commit yet
+
+
+def read_git_env() -> dict[str, str]:
+    """git that takes no lock on the index (an agent's own git there would trip on it) and takes
+    paths as they are written, not as patterns."""
+    return {**git_env(), "GIT_OPTIONAL_LOCKS": "0", "GIT_LITERAL_PATHSPECS": "1"}
+
+
+async def git_read(path: str, *args: str, timeout: float = 30) -> tuple[int, str, str]:
+    return await run("git", "-C", path, *args, timeout=timeout, env=read_git_env())
+
+
+def parse_changes(out: str) -> list[dict[str, Any]]:
+    """`git diff --raw --numstat -z`: each file's status, then each file's lines."""
+    files: dict[str, dict[str, Any]] = {}
+    parts = iter(out.split("\0"))
+    for part in parts:
+        if part.startswith(":"):
+            status = part.rsplit(" ", 1)[-1][:1]
+            path = next(parts, "")
+            old = ""
+            if status in "RC":
+                old, path = path, next(parts, "")
+            files[path] = {"path": path, "old": old, "status": status, "adds": 0, "dels": 0, "binary": False}
+        elif part.count("\t") >= 2:
+            adds, dels, path = part.split("\t", 2)
+            if not path:  # a rename: its two names follow
+                next(parts, "")
+                path = next(parts, "")
+            if path in files:
+                files[path].update(binary=adds == "-", adds=int(adds) if adds.isdigit() else 0, dels=int(dels) if dels.isdigit() else 0)
+    return list(files.values())
+
+
+def new_file(top: str, path: str) -> dict[str, Any]:
+    """A file git doesn't track yet, its lines counted (not past 1 MB)."""
+    f = {"path": path, "old": "", "status": "?", "adds": 0, "dels": 0, "binary": False}
+    full = os.path.join(top, path)
+    try:
+        if os.path.isfile(full) and not os.path.islink(full):
+            with open(full, "rb") as fh:
+                data = fh.read(1 << 20)
+            f["binary"] = b"\0" in data[:8000]
+            if not f["binary"]:
+                f["adds"] = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    except OSError:
+        pass
+    return f
+
+
+def changes_part(files: list[dict[str, Any]]) -> dict[str, Any]:
+    files.sort(key=lambda f: f["path"])
+    return {"files": files[:CHANGES_MAX], "count": len(files),
+            "adds": sum(f["adds"] for f in files), "dels": sum(f["dels"] for f in files)}
+
+
+async def branch_base(top: str) -> tuple[str, str]:
+    """The commit the branch left origin's default branch at, and that branch's name; "" without one."""
+    name = await default_base(top)
+    if name == "HEAD":
+        return "", ""
+    code, out, _ = await git_read(top, "merge-base", "HEAD", name, timeout=15)
+    return (out.strip(), name) if code == 0 and out.strip() else ("", "")
+
+
+async def head_commit(top: str) -> str:
+    code, out, _ = await git_read(top, "rev-parse", "--verify", "--quiet", "HEAD", timeout=10)
+    return out.strip() if code == 0 and out.strip() else EMPTY_TREE
+
+
+async def changes_in(folder: str) -> dict[str, Any]:
+    """What changed in the repo a folder is in: {"repo": false} when it is in none."""
+    if not folder or not os.path.isdir(folder):
+        return {"repo": False}
+    code, out, _ = await git_read(folder, "rev-parse", "--show-toplevel", timeout=10)
+    if code != 0 or not out.strip():
+        return {"repo": False}
+    top = out.strip()
+    head, (base, base_name) = await asyncio.gather(head_commit(top), branch_base(top))
+    diff = ("diff", "--raw", "--numstat", "-z", "-M", "--no-ext-diff", "--ignore-submodules=dirty")
+    reads = [git_read(top, *diff, head, "--"), git_read(top, "ls-files", "--others", "--exclude-standard", "-z")]
+    if base and base != head:  # commits of its own: what the whole branch changes too
+        reads += [git_read(top, *diff, base, "--"), git_read(top, "log", "--format=%h%x09%ct%x09%s", f"{base}..HEAD")]
+    got = await asyncio.gather(*reads)
+    for code, _, err in got[:3]:
+        if code != 0:
+            raise web.HTTPBadGateway(text=short(err.strip(), 300) or "git failed")
+    others = [x for x in got[1][1].split("\0") if x and not x.endswith("/")]  # not another repo inside it
+    fresh = await asyncio.to_thread(lambda: [new_file(top, x) if i < CHANGES_MAX else
+                                             {"path": x, "old": "", "status": "?", "adds": 0, "dels": 0, "binary": False}
+                                             for i, x in enumerate(others)])
+    out: dict[str, Any] = {"repo": True, "folder": top, "head": head[:9], "work": changes_part(parse_changes(got[0][1]) + fresh), "branch": None}
+    if len(got) > 2:
+        commits = [dict(zip(("sha", "t", "subject"), x.split("\t", 2))) for x in got[3][1].splitlines() if x.count("\t") >= 2]
+        out["branch"] = {**changes_part(parse_changes(got[2][1]) + [dict(f) for f in fresh]), "base": base_name,
+                         "commits": [{**c, "t": int(c["t"]), "subject": short(c["subject"], 200)} for c in commits[:50]],
+                         "commit_count": len(commits)}
+    return out
+
+
+async def file_diff(folder: str, path: str, old: str, scope: str) -> dict[str, Any]:
+    """One changed file's diff, cut at DIFF_MAX."""
+    for x in (path, old):
+        if "\0" in x or os.path.isabs(x) or ".." in x.split("/"):
+            raise web.HTTPBadRequest(text="A path inside the repo")
+    if not path:
+        raise web.HTTPBadRequest(text="Which file?")
+    code, out, err = await git_read(folder, "rev-parse", "--show-toplevel", timeout=10) if os.path.isdir(folder) else (1, "", "No such folder")
+    if code != 0:
+        raise web.HTTPNotFound(text=short(err.strip(), 200) or "Not a git repo")
+    top = out.strip()
+    _, others, _ = await git_read(top, "ls-files", "--others", "--exclude-standard", "-z", "--", path)
+    opts = ("--no-color", "--no-ext-diff", "--no-textconv", "-M")
+    if path in others.split("\0"):
+        args = ["diff", *opts, "--no-index", "--", "/dev/null", path]
+    else:
+        base = (await branch_base(top))[0] if scope == "branch" else ""
+        args = ["diff", *opts, base or await head_commit(top), "--", *([old] if old else []), path]
+    proc = await asyncio.create_subprocess_exec("git", "-C", top, *args, env=read_git_env(), stdin=asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    data = b""
+    try:
+        async with asyncio.timeout(30):
+            while len(data) <= DIFF_MAX and (chunk := await proc.stdout.read(65536)):
+                data += chunk
+    except TimeoutError:
+        raise web.HTTPGatewayTimeout(text="git took too long") from None
+    finally:
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        await proc.wait()
+    cut = len(data) > DIFF_MAX
+    text = data[:DIFF_MAX].decode("utf-8", "replace")
+    return {"path": path, "diff": text[:text.rfind("\n") + 1] if cut else text, "cut": cut}
+
+
 # ---------------------------------------------------------------- other computers
 # Projects on other computers, as VS Code's Remote-SSH does it: over SSH, this mute copies
 # its own remote side into a private folder there (~/<[remote] dir>: this server.py, bin/,
@@ -3453,12 +3617,12 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
                 pass
         await self.close_link()
 
-    async def request(self, method: str, path: str, query: Any = None, body: Any = None) -> web.Response:
+    async def request(self, method: str, path: str, query: Any = None, body: Any = None, data: bytes | None = None) -> web.Response:
         if self.state != "online" or not self.http:
             raise web.HTTPServiceUnavailable(text=f"{self.name} is not connected" + (f": {self.detail}" if self.detail else ""))
         try:
-            async with self.http.request(method, f"http://localhost{path}", params=query, json=body,
-                                         timeout=aiohttp.ClientTimeout(total=120)) as r:
+            async with self.http.request(method, f"http://localhost{path}", params=query, timeout=aiohttp.ClientTimeout(total=120),
+                                         **({"json": body} if data is None else {"data": data})) as r:
                 data, ctype = await r.read(), r.content_type
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise web.HTTPBadGateway(text=f"{self.name}: {short(e, 200) or type(e).__name__}") from None
@@ -3814,10 +3978,12 @@ async def to_remote(request: web.Request, handler):
     r = HOSTS.get(host)
     if not r:
         raise web.HTTPNotFound(text=f"No computer called {host}")
-    body = None
-    if request.can_read_body and request.content_type == "application/json":
+    body = data = None
+    if request.method == "POST" and rest.endswith("/files"):  # a file for a session there
+        data = await file_body(request)
+    elif request.can_read_body and request.content_type == "application/json":
         body = same_host(await body_json(request), host)
-    return await r.request(request.method, rest, query=dict(request.query), body=body)
+    return await r.request(request.method, rest, query=dict(request.query), body=body, data=data)
 
 
 async def ws_term_remote(request: web.Request, host: str, sid: str) -> web.WebSocketResponse:
@@ -4287,6 +4453,12 @@ async def api_session_update(request: web.Request) -> web.Response:
             s.add_log("you", f"Snoozed for {int(minutes)} min")
     if "queued" in body and isinstance(body["queued"], list):
         s.queued = [short(x, 4000) for x in body["queued"]][:20]
+    if "unqueue" in body:  # one taken back, by its text: the list may have moved on since the page drew it
+        text = str(body["unqueue"])
+        if text not in s.queued:
+            raise web.HTTPConflict(text="It was already sent")
+        s.queued.remove(text)
+        s.add_log("you", f"Took back: {short(text, 200)}")
     log.info("session %s (%s): changed %s", s.id, s.label(), ", ".join(
         f"{k}={json.dumps(body[k])[:80]}" if k in ("name", "project", "color", "full", "pin", "seen", "snooze") else k for k in body))
     Bus.changed()
@@ -4346,11 +4518,101 @@ async def api_session_send(request: web.Request) -> web.Response:
     if s.state == "needs" and s.need and s.need["kind"] not in ("attention", "error"):
         raise web.HTTPConflict(text="It is waiting on an answer; answer that first.")
     s.armed = True
-    await s.term.type_text(text)
+    await s.type_message(text)
     log.info("session %s (%s): typed a %d-character message", s.id, s.label(), len(text))
     s.seen = True
     Bus.changed()
     return web.json_response({"ok": True, "queued": False})
+
+
+# A file given to a session from the page: a screenshot pasted or dropped on its terminal, or a
+# phone's photo (asked for on 2026-12-21). A browser's clipboard is not this computer's, so Claude's
+# own Ctrl+V finds nothing. It is kept in state/files/<session>/ and its path typed, which Claude
+# Code takes as an image; kept two weeks, since a resumed conversation may look at it again.
+
+FILE_MAX = 25 * 1024 * 1024
+FILES_KEEP = 14 * 86400
+
+
+async def file_body(request: web.Request) -> bytes:
+    """The request's body, up to FILE_MAX (aiohttp's own limit, 1 MB, is for the JSON ones)."""
+    data = bytearray()
+    if (request.content_length or 0) <= FILE_MAX:
+        async for chunk in request.content.iter_chunked(1 << 16):
+            data += chunk
+            if len(data) > FILE_MAX:
+                break
+        else:
+            return bytes(data)
+    raise web.HTTPRequestEntityTooLarge(max_size=FILE_MAX, actual_size=request.content_length or len(data),
+                                        text=f"Too big: {FILE_MAX >> 20} MB at most")
+
+
+def prune_files() -> None:
+    for f in (STATE / "files").glob("*/*"):
+        try:
+            if f.stat().st_mtime < time.time() - FILES_KEEP:
+                f.unlink()
+                f.parent.rmdir()  # once empty
+        except OSError:
+            pass
+
+
+def keep_file(sid: str, name: str, data: bytes) -> Path:
+    prune_files()
+    folder = STATE / "files" / sid
+    folder.mkdir(parents=True, exist_ok=True)
+    for d in (folder.parent, folder):
+        d.chmod(0o700)
+    # Only letters, digits, dots and dashes: the path is typed into a shell or an agent.
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", os.path.basename(name)).strip("-.")[-60:] or "file"
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for n in range(1000):
+        path = folder / f"{stamp}{f'-{n}' if n else ''}-{name}"
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        return path
+    raise OSError("too many files at once")
+
+
+async def api_session_file(request: web.Request) -> web.Response:
+    """Keep a file (?name=, the body its bytes) for a session; with ?type=1, type its path there."""
+    s = get_session(request)
+    typed = request.query.get("type") == "1"
+    if not s.term:
+        raise web.HTTPConflict(text="This session has ended")
+    if typed and s.state == "needs" and s.need and s.need["kind"] not in ("attention", "error"):
+        raise web.HTTPConflict(text="It is waiting on an answer; answer that first.")
+    data = await file_body(request)
+    if not data:
+        raise web.HTTPBadRequest(text="The file is empty")
+    try:
+        path = await asyncio.to_thread(keep_file, s.id, request.query.get("name", ""), data)
+    except OSError as e:
+        raise web.HTTPInternalServerError(text=f"Could not keep the file: {e}") from None
+    if typed:
+        await s.term.type_text(shlex.quote(str(path)) + " ", enter=False)
+        s.seen = True
+        Bus.changed()
+    log.info("session %s (%s): given a file, %d bytes%s", s.id, s.label(), len(data), ", its path typed" if typed else "")
+    return web.json_response({"path": str(path), "name": path.name, "size": len(data)})
+
+
+def changes_folder(request: web.Request) -> str:
+    return get_session(request).cwd if request.path.startswith("/api/sessions/") else project_folder(get_project(request)["id"])
+
+
+async def api_changes(request: web.Request) -> web.Response:
+    return web.json_response(await changes_in(changes_folder(request)))
+
+
+async def api_changes_diff(request: web.Request) -> web.Response:
+    q = request.query
+    return web.json_response(await file_diff(changes_folder(request), q.get("path", ""), q.get("old", ""), q.get("scope", "work")))
 
 
 async def api_notify(request: web.Request) -> web.Response:
@@ -4747,6 +5009,7 @@ async def on_startup(app: web.Application) -> None:
         log.info("quiet hours: no push to ntfy from %s to %s (%s)", hhmm(QUIET[0]), hhmm(QUIET[1]), time.strftime("%Z"))
     if not push_on():
         log.info("notes: pushing to the phone is off (the bell's switch)")
+    await asyncio.to_thread(prune_files)
     app["tasks"] = [asyncio.create_task(t()) for t in (scan_loop, waiting_loop, push_loop, gh_loop)]
     if dead:
         app["tasks"].append(asyncio.create_task(restore_sessions(dead)))
@@ -4911,6 +5174,11 @@ def main() -> None:
         web.get("/api/sessions/{id}/log", api_session_log),
         web.post("/api/sessions/{id}/answer", api_session_answer),
         web.post("/api/sessions/{id}/send", api_session_send),
+        web.post("/api/sessions/{id}/files", api_session_file),
+        web.get("/api/sessions/{id}/changes", api_changes),
+        web.get("/api/sessions/{id}/changes/diff", api_changes_diff),
+        web.get("/api/projects/{id}/changes", api_changes),
+        web.get("/api/projects/{id}/changes/diff", api_changes_diff),
         web.post("/api/hook/{id}", api_hook),
         web.post("/api/notify", api_notify),
         web.patch("/api/notifications", api_notes_update),

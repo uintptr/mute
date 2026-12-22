@@ -118,10 +118,11 @@ Right-click a session (long-press on a phone), in the Explorer or in a project p
 
 | Key | |
 |---|---|
-| `Ctrl K` or `/` | jump to a session or project |
+| `Ctrl K` or `/` | jump to a session or project, or run a command |
 | `g i`, `g p` | the Inbox, the projects |
 | `n` | New session… |
 | `Alt ⇧ T` | a new shell, next to what is on screen |
+| `Alt ⇧ J` | the terminal of the next session that needs you, then of those whose finished turn you haven't seen |
 | `Alt ⇧ F` | the side panel, on or off |
 | `b` | the notifications |
 | `j`, `k` | the next or previous item in the Inbox |
@@ -130,7 +131,17 @@ Right-click a session (long-press on a phone), in the Explorer or in a project p
 | `s`, `e`, `o`, `r` | snooze it 10 minutes, mark a finished turn seen, open its terminal, write a reply |
 | `F2` | rename what is picked in the Explorer |
 
-A terminal keeps plain keys (and `Ctrl K`) for itself; there, `Alt ⇧ I` opens the Inbox, `Alt ⇧ P` the Explorer, `Alt ⇧ J` the next session that needs you, `Alt ⇧ K` jumps, and `Alt ⇧ B` opens the notifications.
+A terminal keeps plain keys (and `Ctrl K`) for itself; there, `Alt ⇧ I` opens the Inbox, `Alt ⇧ P` the Explorer, `Alt ⇧ K` jumps (the search box at the top shows whichever key works where you are), and `Alt ⇧ B` opens the notifications. `Ctrl ⇧ F` (`⌘ F` on a Mac) finds text in the terminal.
+
+**The jump list** (`Ctrl K`) starts with the sessions that need you, then finished turns you haven't seen, then the most recent. It forgives a typo (`relase` finds release). It also runs commands: type `new worktree ledger` for New worktree in that project, or `>` for the whole list (new shells, sessions and projects, a project's settings, renaming or closing the session on screen, folding the Explorer…).
+
+### In a terminal
+
+- **Links** open in a new tab with a click: any `https://` address, and the ones a program names (hover one to see where it goes).
+- **Find** (`Ctrl ⇧ F`, `⌘ F` on a Mac) searches the terminal and its scrollback, from the bottom up. Enter goes to the match before, Shift+Enter to the one after, Escape closes it.
+- **Screenshots**: paste one (`⌘ V` on a Mac, `Ctrl V` elsewhere) or drop a file on the terminal. mute saves it on the computer the session runs on and types its path; Claude Code shows it as `[Image #1]`. Nothing is sent until you press Enter. In a plain shell, `Ctrl V` keeps its usual meaning: use the browser's own paste, or drop the file. Any file up to 25 MB works, on other computers too.
+
+In the line that tells an agent what to do next, paste, drop, or use the paperclip (on a phone, it offers the camera and your photos). The picture waits there, with a × to remove it, and goes with your message. These files are kept two weeks, in `state/files/`.
 
 ## Projects
 
@@ -141,7 +152,11 @@ A project is one piece of work: a name, a folder if it has one, and the sessions
 - Check now, rather than waiting for the next check (every minute; `--gh-poll`);
 - Wake the agent when CI or review changes: ticked, a change is typed into the project's idle Claude sessions as their next prompt (`[mute] CI failed on PR #482: lint. Carry on from there.`);
 - the branch's latest build (below);
-- a line to tell the agent what to do next, kept until its current step ends. On a phone it is a bar at the bottom of the page instead (see below).
+- a line to tell the agent what to do next, kept until its current step ends. What is queued shows under it (and under the agent's terminal), with Take back for a message not sent yet. On a phone it is a bar at the bottom of the page instead (see below).
+
+With a session open in the page, all this shrinks to leave the height to its terminal: one line for the project, its pull request, folder and stage, and one for the message to the agent, the count of checks, Wake and Check now. Failing checks, with their Log, and the latest build keep a line of their own. Hide, or a click on the project's name, brings the full page back.
+
+**Changes.** A project's page lists the files changed in its folder, with the lines added and removed. Click one to see its diff. **Uncommitted** is what isn't committed yet, new files included; **Since origin/main** (or whatever origin's default branch is) is everything the branch changes, with its commits. The list is read again when an agent's turn ends; Refresh does it now. A finished turn in the Inbox has the same card, for the folder its session works in, so you can review it from a phone. mute only reads the repo, and takes no lock an agent's git could trip on.
 
 A project with a GitHub repo follows the pull request of its branch (or the one set in Project settings). Its status shows as GitHub words it — Draft, Ready for review, Approved, Changes requested, Merged or Closed — next to the project's name, on its card, in the strip at the top of its page and in the status bar; a change of status goes to the project's log and the bell. When several projects follow the same pull request (two checkouts on its branch, or projects sharing a folder), a change is one note in the bell; each project's log still has it.
 
@@ -364,7 +379,7 @@ The server logs to `state/mute.log` (rotated at 5 MB, three old files kept) and 
 ## Files
 
 - `server.py`: the whole server (aiohttp; pyte reads the screens).
-- `static/`: the page, in plain JS with no build step; `vendor/` holds xterm.js 6.0.0.
+- `static/`: the page, in plain JS with no build step; `vendor/` holds xterm.js 6.0.0 and its add-ons (fit, unicode11, web-links, search).
 - `bin/mute-hook`, `bin/mute-state`, `bin/mute-notify`: what sessions call. Mute puts `bin/` on their `PATH`, and `$MUTE_BIN` points to it.
 - `bin/mute-dtach`: a Python stand-in for dtach, used on other computers.
 - `plugins/`: plugins, each loaded only when the config names it; `plugins/vms` is the VMs view, `plugins/slack` the Slack one.
