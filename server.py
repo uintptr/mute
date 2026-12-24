@@ -1217,7 +1217,11 @@ def permission_title(tool: str, inp: dict[str, Any]) -> str:
 # text and Enter. In a multiple-choice one ("1. [✔] Apples"), a number toggles its box and leaves
 # the cursor; the last, unnumbered entry (Next; Submit when it is the only question) goes on.
 # Several questions end on a review ("Colour:  Blue", then "1. Submit answers", "2. Cancel").
-DIALOG_OPTION = re.compile(r"^\s*(❯\s*)?(\d)\.\s+(?:\[(.)\]\s+)?(.+?)\s*$")
+# On a screen too short for it, the dialog scrolls: "↓ 2. Pears" at an edge, "↑ 8 more lines" under it.
+DIALOG_OPTION = re.compile(r"^\s*(❯\s*)?(?:[↑↓]\s*)?(\d)\.\s+(?:\[(.)\]\s+)?(.+?)\s*$")
+# The bar Claude (2.1.357) draws before each line of a question. On a phone's width the question
+# wraps early, and a bar in the middle of its text hid it: answers from a phone were refused.
+DIALOG_BAR = re.compile(r"^\s*[│┃▏▎]\s?")
 
 
 def question_dialog(lines: list[str]) -> dict[str, Any]:
@@ -1236,13 +1240,15 @@ def question_dialog(lines: list[str]) -> dict[str, Any]:
             end_cursor = True
         if r := re.match(r"^\s{1,4}(\S[^:]{0,40}):\s{2,}(\S.*?)\s*$", line):
             review.append([r[1], r[2]])
-    return {"text": " ".join(" ".join(region).split()), "options": options, "end_cursor": end_cursor,
+    text = " ".join(DIALOG_BAR.sub(" ", line) for line in region)
+    return {"text": " ".join(text.split()), "options": options, "end_cursor": end_cursor,
             "review": review}
 
 
 def question_step(qs: list[dict[str, Any]], dlg: dict[str, Any]) -> int | None:
     """Which question the dialog shows (its index), len(qs) for the review of several, or None
-    when it is not on screen. Its whole text first, then its start (a long one may be cut)."""
+    when it is not on screen. Its whole text first, then its start (a long one may be cut), then
+    its options, when a short screen has scrolled the text away: only if they are one question's."""
     if len(qs) > 1 and any(o["label"].startswith("Submit answers") for o in dlg["options"]):
         return len(qs)
     texts = [" ".join(str(q.get("question") or "").split()) for q in qs]
@@ -1250,7 +1256,16 @@ def question_step(qs: list[dict[str, Any]], dlg: dict[str, Any]) -> int | None:
         for i, t in enumerate(texts):
             if t and t[:cut] in dlg["text"]:
                 return i
-    return None
+    if "esc to cancel" not in dlg["text"].lower():
+        return None
+
+    def fits(q: dict[str, Any]) -> bool:
+        labels = [" ".join(str(o.get("label") or "").split()) for o in q.get("options") or [] if isinstance(o, dict)]
+        shown = [o for o in dlg["options"] if o["n"] <= len(labels)]  # past them: "Type something else"
+        return bool(shown) and all(labels[o["n"] - 1].startswith(o["label"]) for o in shown)  # a long label wraps
+
+    those = [i for i, q in enumerate(qs) if fits(q)]
+    return those[0] if len(those) == 1 else None
 
 
 def answer_summary(need: dict[str, Any], tool: str, ev: dict[str, Any]) -> str:

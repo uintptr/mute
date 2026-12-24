@@ -346,8 +346,9 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .tell1 input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line2); border-radius: 7px; padding: 5px 10px; color: var(--fg); }
 .tell1 input:focus { outline: 2px solid var(--work); outline-offset: -1px; border-color: transparent; }
 .tell1 select { background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; padding: 4px 8px; max-width: 180px; color: var(--fg); }
-/* Attach: the file input is there for the keyboard, under its paperclip. */
-.attach { position: relative; padding-left: 7px; padding-right: 7px; }
+/* Attach: the file input is there for the keyboard, over its paperclip and never past it: on an
+   iPhone, taps meant for Send opened the photo picker (2026-12-23). */
+.attach { position: relative; overflow: hidden; padding-left: 7px; padding-right: 7px; }
 .attach input[type=file] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 0; }
 .attach:focus-within { outline: 2px solid var(--work); outline-offset: -1px; }
 .attached { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -363,10 +364,12 @@ form.fileover { border-radius: 7px; }
 /* A phone's line (tellForm): the last thing in #view, under the page or the terminal, which
    scroll above it; #view's padding keeps it over the tabs. 16 px, or iOS zooms in on it. */
 .tellbar { flex: none; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--line); }
-.tellbar input { font-size: 16px; padding: 8px 12px; min-height: 40px; }
-.tellbar select { max-width: 110px; min-height: 40px; }
-.tellbar .btn.small { min-height: 40px; }
-.tellbar input[name=text] { min-width: 120px; }
+.tellbar input { font-size: 16px; padding: 8px 12px; min-height: 44px; }
+.tellbar select { max-width: 96px; min-height: 44px; }
+.tellbar .btn.small { min-height: 44px; justify-content: center; }
+.tellbar > .attach { min-width: 40px; }
+.tellbar > button.btn { min-width: 64px; font-size: 14px; }
+.tellbar input[name=text] { min-width: 100px; }
 .todo { display: flex; gap: 10px; align-items: baseline; }
 .todo .st { width: 50px; flex: none; font-size: 12px; font-weight: 600; }
 .switch { display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 13px; cursor: pointer; }

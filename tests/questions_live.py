@@ -5,7 +5,8 @@ a real Claude Code (Haiku) in a test-server session:
 
 - three questions: a choice; a second click on the same one is refused once the dialog moved on;
   one in its own words; a multiple-choice one (two boxes); the review, then Submit;
-- one multiple-choice question alone: its boxes, then Submit, with no review.
+- one multiple-choice question alone: its boxes, then Submit, with no review;
+- one in a phone's 47 columns, with room for all of it, then with its last options cut off.
 
 Costs a few Haiku calls. Your own settings' hooks are left out (--setting-sources project,local).
 """
@@ -24,8 +25,8 @@ def check(label, ok, extra=""):
         failed.append(label)
 
 
-def claude(name, prompt):
-    cmd = ('command claude --model haiku --setting-sources project,local --permission-mode default '
+def claude(name, prompt, before=""):
+    cmd = (before + 'command claude --model haiku --setting-sources project,local --permission-mode default '
            '--settings "$MUTE_HOOKS" ' + json.dumps(prompt + " After I answer, reply with one short sentence "
                                                      "repeating my answers, and do nothing else."))
     sid = new_session(name, cwd=str(ROOT), command=cmd)
@@ -90,6 +91,23 @@ try:
     wait(sid, lambda s: s["bucket"] != "needs", "answered", 60)
     check("logged as answered", logged(sid, "Answered: Pears"))
     wait(sid, lambda s: s["state"] == "done", "turn over", 90)
+
+    # A phone's terminal (2026-12-23): the question wraps, then has no room at all. stty sets the
+    # size Claude draws for; nothing resizes a terminal no page shows.
+    ask = ("Use the AskUserQuestion tool ONCE, with exactly one question: header 'Email', question 'The daily briefs get lost after "
+           "the forwarding step. Which address should the daily brief go to from now on?', options 'Personal' (description 'Deliver "
+           "straight to the personal inbox and skip the forwarding step entirely'), 'Work' (description 'Deliver to the work inbox, "
+           "which has stricter filtering') and 'Nowhere' (description 'Keep the brief on disk only until the forwarding is fixed').")
+    for rows in (36, 11):
+        sid, s = claude(f"questions-phone-{rows}", ask, f"stty cols 47 rows {rows}; ")
+        made.append(sid)
+        time.sleep(0.6)
+        shown = "3. Nowhere" in screen(sid)
+        check(f"47x{rows}: its last option {'is' if rows == 36 else 'is not'} on screen", shown == (rows == 36), screen(sid)[-500:])
+        r = answer(sid, action="option", index=2, step=0)
+        check(f"47x{rows}: answered with its last option", r.get("said") == "Answered: Nowhere" and r.get("done") is True, r)
+        wait(sid, lambda s: s["bucket"] != "needs", "answered", 60)
+        check(f"47x{rows}: Claude took that one", logged(sid, "Answered: Nowhere"), [e.get("text") for e in call("GET", f"/api/sessions/{sid}/log")][-4:])
 finally:
     for sid in made:
         if sess(sid):

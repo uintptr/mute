@@ -1454,14 +1454,24 @@ function projectView(pid, sid = '') {
 // typing into Claude Code there was very hard) it is a bar at the bottom, of the project's page
 // and under an agent's terminal: outside what scrolls, so it stays above the tabs, and it is
 // what the keyboard opens for. Its field is 16 px there, as iOS zooms into a smaller one.
+//
+// While the agent asks a question, a permission or a plan, the server refuses text: Send, which
+// only got a refusal (2026-12-23, from a phone), gives way to Answer, which goes to the question.
+// What is typed stays. On a phone the paperclip is at the other end from Send: beside it, taps
+// meant for Send opened the photo picker (the user's iPhone, the same day).
 const tellTo = new Map();  // project id -> the session picked in its line's menu
+const telling = new Set();  // sessions with a message on its way: a second tap doesn't send it twice
+const asking = s => s.state === 'needs' && !!s.need && !['attention', 'error'].includes(s.need.kind);
 function tellForm(target, agents, bar, pid = '') {
+  const asks = asking(target);
   const queued = target.state !== 'working' ? '' : bar ? ' (queued)' : ' (queued until its current step ends)';
+  const clip = `<label class="btn small ghost attach" title="Attach a picture (or paste or drop one here)">${CLIP}<input type="file" accept="image/*" multiple data-attach="${esc(target.id)}" aria-label="Attach a picture"></label>`;
   return `<form class="tell1${bar ? ' tellbar' : ''}" data-form="send" data-sid="${esc(target.id)}" data-pid="${esc(pid)}" data-key="${bar ? 'nextbar' : 'next'}-${esc(pid || target.id)}">
       ${agents.length > 1 ? `<select data-change="send-target" data-value="${esc(target.id)}" aria-label="Which session">${agents.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select>` : ''}
-      <input name="text" autocomplete="off" enterkeyhint="send" aria-label="Tell it what to do next" placeholder="Tell it what to do next${queued}">
-      <label class="btn small ghost attach" title="Attach a picture (or paste or drop one here)">${CLIP}<input type="file" accept="image/*" multiple data-attach="${esc(target.id)}" aria-label="Attach a picture"></label>
-      <button class="btn small">Send</button>${attachedRow(target.id)}</form>`;
+      ${bar ? clip : ''}
+      <input name="text" autocomplete="off" enterkeyhint="${asks ? 'go' : 'send'}" aria-label="Tell it what to do next" placeholder="${asks ? 'It is asking you something first' : `Tell it what to do next${queued}`}">
+      ${bar ? '' : clip}
+      ${asks ? btn('answer-now', 'Answer', { sid: target.id }, 'small primary') : '<button class="btn small">Send</button>'}${attachedRow(target.id)}</form>`;
 }
 
 // ----- files given to a session (asked for on 2026-12-21): a screenshot pasted or dropped on its
@@ -2050,10 +2060,9 @@ function termView(sid) {
   const s = sess(sid);
   if (!s) return `<div class="page"><p class="empty">This session has ended. <a href="#/projects">All projects</a></p></div>`;
   // On a phone, an agent's terminal ends with the bar that tells it what to do next (tellForm),
-  // except while it asks a question, a permission or a plan: its own bar answers that, and the
-  // server refuses text meanwhile.
-  const asks = s.state === 'needs' && s.need && !['attention', 'error'].includes(s.need.kind);
-  const bar = !wide.matches && s.agent && !asks ? tellForm(s, [s], true) : '';
+  // except while it asks a question, a permission or a plan: the terminal's own bar answers that.
+  // Snoozed, it has none, and tellForm's Answer brings it back.
+  const bar = !wide.matches && s.agent && !(asking(s) && s.bucket === 'needs') ? tellForm(s, [s], true) : '';
   return `<div class="tview">${termPane(s)}${bar}</div>`;
 }
 
@@ -3422,6 +3431,12 @@ const ACTIONS = {
     render();
   },
   'find': () => { const t = terms.get(activeTerm); if (t?.term) openFind(t); },
+  // To the question itself: its Inbox item on a phone, its terminal on a wide screen.
+  'answer-now': async d => {
+    const s = sess(d.sid);
+    if (!s || (s.bucket === 'snoozed' && !await act(api('PATCH', `/api/sessions/${s.id}`, { snooze: 0 })))) return;
+    go(wide.matches ? openHref(s) : `#/inbox/${s.id}`);
+  },
   'unqueue': d => act(api('PATCH', `/api/sessions/${d.sid}`, { unqueue: d.text }), 'Taken back'),
   'detach': d => { attached.set(d.sid, (attached.get(d.sid) || []).filter((_, i) => i !== Number(d.i))); render(); },
   'changes-scope': d => { changes.get(d.key).scope = d.to; render(); },
@@ -3513,10 +3528,13 @@ document.addEventListener('submit', async e => {
   const sid = form.dataset.sid;
   switch (kind) {
     case 'send': {
+      if (sess(sid) && asking(sess(sid))) { ACTIONS['answer-now']({ sid }); return; }
       const files = attached.get(sid) || [];
       const text = [f.text?.trim(), ...files.map(x => x.path)].filter(Boolean).join(' ');
-      if (!text) return;
+      if (!text || telling.has(sid)) return;
+      telling.add(sid);
       const r = await act(api('POST', `/api/sessions/${sid}/send`, { text }), x => x.queued ? 'Queued until its turn ends' : 'Sent');
+      telling.delete(sid);
       if (!r) break;
       form.reset();
       if (files.length) {  // one attached meanwhile stays, for the next message
