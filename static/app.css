@@ -363,13 +363,28 @@ form.fileover { border-radius: 7px; }
 .qrow .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A phone's line (tellForm): the last thing in #view, under the page or the terminal, which
    scroll above it; #view's padding keeps it over the tabs. 16 px, or iOS zooms in on it. */
-.tellbar { flex: none; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--line); }
-.tellbar input { font-size: 16px; padding: 8px 12px; min-height: 44px; }
-.tellbar select { max-width: 96px; min-height: 44px; }
+.tellbar { flex: none; align-items: flex-end; padding: 8px 10px; background: var(--panel); border-top: 1px solid var(--line); }
+.tellbar textarea { flex: 1; min-width: 100px; min-height: 44px; max-height: min(156px, 30dvh); padding: 10px 12px; line-height: 22px; resize: none; background: var(--bg); border: 1px solid var(--line2); border-radius: 7px; color: var(--fg); }
+.tellbar textarea:focus { outline: 2px solid var(--work); outline-offset: -1px; border-color: transparent; }
+.tellbar textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tellbar select { min-height: 44px; max-width: 100%; }
 .tellbar .btn.small { min-height: 44px; justify-content: center; }
 .tellbar > .attach { min-width: 40px; }
 .tellbar > button.btn { min-width: 64px; font-size: 14px; }
-.tellbar input[name=text] { min-width: 100px; }
+/* A row over the line: which agent, when there are several; what it is doing, and Stop, at the
+   other end from Send. */
+.tdoing { flex-basis: 100%; display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--soft); font-size: 13px; }
+.tdoing .tpick { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+.tdoing .tpick:empty { display: none; }
+.tdoing .tnow { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tdoing[hidden], .tdoing [hidden] { display: none; }
+.tnow span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop.stop { color: var(--bad); border-color: #5a2a27; }
+/* The keys a phone's keyboard lacks, under a terminal. */
+.tkeys { flex: none; display: flex; gap: 4px; padding: 5px 6px; background: var(--panel); border-top: 1px solid var(--line); }
+.tkeys button { flex: 1 1 0; min-width: 0; height: 38px; padding: 0; border: 1px solid var(--line2); border-radius: 7px; background: var(--panel2); color: var(--fg); font-size: 14px; white-space: nowrap; touch-action: manipulation; }
+.tkeys button:active { background: var(--work-bg); }
+.tkeys .stop { flex-grow: 1.7; }
 .todo { display: flex; gap: 10px; align-items: baseline; }
 .todo .st { width: 50px; flex: none; font-size: 12px; font-weight: 600; }
 .switch { display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 13px; cursor: pointer; }
@@ -509,6 +524,13 @@ dialog pre.code { max-height: 60vh; }
   .phone-only { display: inline-flex !important; }
   .btn { min-height: 40px; padding: 7px 14px; }
   .btn.small { min-height: 34px; }
+  /* One + for New shell and the rest (add-menu); keyboard shortcuts are no use here. */
+  #top > .split, #top > [data-act=help], .tell .row > .note { display: none; }
+  .tell .row > .btn { min-height: 46px; }
+  .menu button[role=menuitem] { min-height: 44px; font-size: 14px; }
+  #top > [data-act=add-menu] { width: 40px; padding: 0; justify-content: center; }
+  /* An iPhone zooms into a field whose text is under 16 px, a terminal's hidden one included. */
+  :is(input:not([type=checkbox], [type=radio], [type=file], [type=color]), textarea, select) { font-size: 16px !important; }
   #nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel); border-top: 1px solid var(--line); justify-content: space-around; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); }
   #nav a { font-size: 13px; padding: 8px 9px; min-height: 44px; }
   /* Five tabs fit a 390 px phone without the plain totals; the Inbox's badge and +n stay. */

@@ -81,7 +81,7 @@ try:
         check("phone: two attached, the bar within the screen", ph.evaluate("() => document.documentElement.scrollWidth <= innerWidth"))
         ph.locator(".tellbar .attached button").nth(1).click()
         check("…one removed", ph.locator(".tellbar .attached .chip").all_inner_texts()[0].startswith("IMG_0042") and ph.locator(".tellbar .attached .chip").count() == 1)
-        ph.fill(".tellbar input[name=text]", "what-is-this"); ph.locator(".tellbar button", has_text="Send").click()
+        ph.fill(".tellbar [name=text]", "what-is-this"); ph.locator(".tellbar > button.btn", has_text="Send").click()
         check("…sent with the message", until(ph, lambda: "what-is-this" in screen(ag) and "IMG_0042.jpeg" in screen(ag).split("what-is-this")[-1]), screen(ag)[-300:])
         check("…and gone from the bar", until(ph, lambda: ph.locator(".tellbar .attached").count() == 0))
 
@@ -89,7 +89,7 @@ try:
         hook(ag, "UserPromptSubmit", prompt="go")
         ph.wait_for_timeout(400)
         for text in ("then run the tests", "and <i>push</i>"):
-            ph.fill(".tellbar input[name=text]", text); ph.locator(".tellbar button", has_text="Send").click(); ph.wait_for_timeout(300)
+            ph.fill(".tellbar [name=text]", text); ph.locator(".tellbar > button.btn", has_text="Send").click(); ph.wait_for_timeout(300)
         rows = ph.locator(".qbar .qrow .qt")
         check("queued messages show under the terminal", until(ph, lambda: rows.all_inner_texts() == ["then run the tests", "and <i>push</i>"]), rows.all_inner_texts())
         ph.screenshot(path=f"{OUT}/files-queued-{BROWSER}.png")

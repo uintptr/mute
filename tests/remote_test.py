@@ -211,6 +211,13 @@ check("a file for a session there is kept there", r["path"].startswith(os.path.j
 time.sleep(0.8)
 check("and its path typed there", r["name"] in "".join(call("GET", f"/api/sessions/{sid}/screen")["lines"]).replace(" ", ""))
 call("POST", f"/api/sessions/{sid}/send", {"text": "|| true"})  # the line it is on, done with
+# Stop goes there too: real hooks put it at work, then end the turn, as Claude's do after Esc.
+typed(sid, """for e in UserPromptSubmit Interrupt SessionEnd; do printf '{"hook_event_name":"%s","prompt":"to stop","session_id":"c1"}' $e | mute-hook; sleep 2; done""")
+wait_for("at work there", lambda: far_sess(sid)["state"] == "working")
+r = call("POST", f"/api/sessions/{sid}/stop")
+check("Stop goes there, and sees the turn end", r.get("ok") is True and r.get("stopped") is True, r)
+wait_for("a plain shell again", lambda: not far_sess(sid)["agent"])
+typed(sid, "true")  # there is no agent here: the Esc waits for bash, which takes it with the next key
 log = call("GET", f"/api/projects/{pid}/log")
 check("its project log, with sessions as @", isinstance(log, list) and any(e.get("session") == sid for e in log), log[:2])
 folders = call("GET", "/api/folders?host=fakebox")

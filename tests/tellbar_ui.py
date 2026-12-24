@@ -74,7 +74,7 @@ def wait_sel(page, sel, gone=False, timeout=6000):
 GEOM = """() => {
   const b = document.querySelector('#view > .tellbar'), n = document.querySelector('#nav');
   if (!b) return null;
-  const r = b.getBoundingClientRect(), m = n.getBoundingClientRect(), i = b.querySelector('input[name=text]');
+  const r = b.getBoundingClientRect(), m = n.getBoundingClientRect(), i = b.querySelector('[name=text]');
   return { bottom: r.bottom, left: r.left, width: r.width, nav: m.top, last: b === b.parentNode.lastElementChild,
            before: b.previousElementSibling?.className || '', font: getComputedStyle(i).fontSize,
            fits: b.scrollWidth <= b.clientWidth && document.documentElement.scrollWidth <= innerWidth };
@@ -132,29 +132,29 @@ try:
         phone.wait_for_function("() => document.body.textContent.includes('t-shell-2')")
         picked = phone.evaluate("() => { const f = document.querySelector('.tellbar'); return [f.dataset.sid, f.querySelector('select').value]; }")
         check("…the session picked in its menu stays picked through an update", picked == [a2, a2], picked)
-        phone.fill(".tellbar input[name=text]", "phone-to-two")
-        phone.press(".tellbar input[name=text]", "Enter")
+        phone.fill(".tellbar [name=text]", "phone-to-two")
+        phone.press(".tellbar [name=text]", "Enter")
         check("…Enter sends it to that session", until(lambda: "phone-to-two" in screen(a2)),
               (screen(a2).strip()[-200:], [(s["state"], s["bucket"]) for s in call("GET", "/api/state")["sessions"] if s["id"] == a2],
                call("GET", f"/api/sessions/{a2}/log")[-3:], phone.evaluate("() => [...document.querySelectorAll('.toast')].map(t => t.textContent)")))
         check("…and not to the other", "phone-to-two" not in screen(a1))
-        check("…the field is emptied", until(lambda: phone.input_value(".tellbar input[name=text]") == ""))
+        check("…the field is emptied", until(lambda: phone.input_value(".tellbar [name=text]") == ""))
 
         # An agent's terminal: the bar under it.
         phone.goto(f"{BASE}/#/t/{a1}")
         check("phone, an agent's terminal: the bar", wait_sel(phone, ".tview > .tellbar"))
         g = phone.evaluate(GEOM.replace("#view > .tellbar", ".tview > .tellbar"))
-        check("…under the terminal, right above the tabs", snug(g) and "tslot" in g["before"].split(), g)
+        check("…under the terminal and its keys, right above the tabs", snug(g) and "tkeys" in g["before"].split(), g)
         check("…its field 16 px", g and g["font"] == "16px", g)
         check("…no menu: it is for this session", phone.locator(".tellbar select").count() == 0)
         h = phone.evaluate("() => document.querySelector('.tview .tslot').getBoundingClientRect().height")
         check("…the terminal keeps most of the screen", h > 500, h)
-        phone.fill(".tellbar input[name=text]", "hello-from-the-phone")
-        phone.tap(".tellbar button")
+        phone.fill(".tellbar [name=text]", "hello-from-the-phone")
+        phone.tap(".tellbar > button.btn")
         check("…Send types it into the session", until(lambda: "hello-from-the-phone" in screen(a1)), screen(a1)[-300:])
         check("…and its terminal shows it", until(lambda: "hello-from-the-phone" in phone.evaluate(
             "() => document.querySelector('.tview .xterm-rows')?.textContent || document.querySelector('.tview .xterm')?.textContent || ''")))
-        check("…the field is emptied", until(lambda: phone.input_value(".tellbar input[name=text]") == ""))
+        check("…the field is emptied", until(lambda: phone.input_value(".tellbar [name=text]") == ""))
         time.sleep(0.6)
         check("…the terminal doesn't take the focus from the bar",
               phone.evaluate("() => !document.activeElement?.closest('.xterm')"), phone.evaluate("() => document.activeElement?.outerHTML.slice(0, 80)"))
@@ -174,12 +174,12 @@ try:
         wait_sel(phone, "#view > .tellbar")
         phone.wait_for_timeout(300)
         gap = phone.evaluate("""() => { const r = s => document.querySelector('.tellbar ' + s).getBoundingClientRect();
-            const c = r('.attach'), i = r('input[name=text]'), b = r('button.btn'); return { clip: c.right <= i.left, send: i.right < b.left, apart: b.left - c.right, w: b.width, h: b.height }; }""")
+            const c = r('.attach'), i = r('[name=text]'), b = r('> button.btn'); return { clip: c.right <= i.left, send: i.right < b.left, apart: b.left - c.right, w: b.width, h: b.height }; }""")
         check("the paperclip on the field's other side from Send", gap["clip"] and gap["send"] and gap["apart"] > 100, gap)
         check("…Send at least 44 px high, 60 wide", gap["h"] >= 44 and gap["w"] >= 60, gap)
         phone.evaluate("""s => { const f = document.querySelector('.tellbar'), sel = f.querySelector('select'); sel.value = s; sel.dispatchEvent(new Event('change', { bubbles: true })); }""", a2)
-        phone.fill(".tellbar input[name=text]", "only-once")
-        phone.evaluate("() => { const b = document.querySelector('.tellbar button.btn'); b.click(); b.click(); }")
+        phone.fill(".tellbar [name=text]", "only-once")
+        phone.evaluate("() => { const b = document.querySelector('.tellbar > button.btn'); b.click(); b.click(); }")
         until(lambda: "only-once" in screen(a2))
         time.sleep(1)
         # cat shows a line twice: as it is typed, and its own copy.
@@ -189,18 +189,18 @@ try:
         call("POST", f"/api/hook/{a3}", {"hook_event_name": "SessionStart", "source": "startup"})
         phone.goto(f"{BASE}/#/project/{asker}")
         wait_sel(phone, "#view > .tellbar")
-        phone.fill(".tellbar input[name=text]", "half a thought")
+        phone.fill(".tellbar [name=text]", "half a thought")
         call("POST", f"/api/hook/{a3}", {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [
             {"question": "Which inbox gets it?", "header": "Inbox", "multiSelect": False, "options": [{"label": "Mine"}, {"label": "Yours"}]}]}})
-        check("phone, its only agent asks: Answer in Send's place", wait_sel(phone, ".tellbar [data-act=answer-now]") and phone.locator(".tellbar button:not([data-act])").count() == 0)
-        check("…what was typed stays", phone.input_value(".tellbar input[name=text]") == "half a thought")
+        check("phone, its only agent asks: Answer in Send's place", wait_sel(phone, ".tellbar [data-act=answer-now]") and phone.locator(".tellbar > button:not([data-act])").count() == 0)
+        check("…what was typed stays", phone.input_value(".tellbar [name=text]") == "half a thought")
         phone.screenshot(path=f"{OUT}/tellbar-asks.png")
         phone.tap(".tellbar [data-act=answer-now]")
         check("…it goes to the question", wait_sel(phone, ".detail .options [data-act=answer]") and phone.evaluate("() => location.hash") == f"#/inbox/{a3}")
         phone.goto(f"{BASE}/#/project/{asker}")
         wait_sel(phone, "#view > .tellbar")
-        phone.fill(".tellbar input[name=text]", "anyway")
-        phone.press(".tellbar input[name=text]", "Enter")
+        phone.fill(".tellbar [name=text]", "anyway")
+        phone.press(".tellbar [name=text]", "Enter")
         check("…Enter too, with no refusal shown", wait_sel(phone, ".detail .options [data-act=answer]") and not phone.locator("#toast.err").count())
         call("PATCH", f"/api/sessions/{a3}", {"snooze": 10})
         phone.goto(f"{BASE}/#/t/{a3}")

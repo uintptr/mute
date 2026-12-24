@@ -567,6 +567,7 @@ function afterRender(needs) {
   if (slot) mountTerm(slot, slot.dataset.sid);
   else activeTerm = null;
   if (route.name === 'project' && proj(route.id)) loadLog(route.id);
+  fillLines();
   fillDiffs();
   fillFile();
   revealFile();
@@ -1463,16 +1464,103 @@ const tellTo = new Map();  // project id -> the session picked in its line's men
 const telling = new Set();  // sessions with a message on its way: a second tap doesn't send it twice
 const asking = s => s.state === 'needs' && !!s.need && !['attention', 'error'].includes(s.need.kind);
 function tellForm(target, agents, bar, pid = '') {
-  const asks = asking(target);
-  const queued = target.state !== 'working' ? '' : bar ? ' (queued)' : ' (queued until its current step ends)';
+  const asks = asking(target), works = target.state === 'working';
+  const hint = asks ? (bar ? 'It is asking you first' : 'It is asking you something first')
+    : works && bar ? 'Queued until it is done' : `Tell it what to do next${works ? ' (queued until its current step ends)' : ''}`;
   const clip = `<label class="btn small ghost attach" title="Attach a picture (or paste or drop one here)">${CLIP}<input type="file" accept="image/*" multiple data-attach="${esc(target.id)}" aria-label="Attach a picture"></label>`;
-  return `<form class="tell1${bar ? ' tellbar' : ''}" data-form="send" data-sid="${esc(target.id)}" data-pid="${esc(pid)}" data-key="${bar ? 'nextbar' : 'next'}-${esc(pid || target.id)}">
-      ${agents.length > 1 ? `<select data-change="send-target" data-value="${esc(target.id)}" aria-label="Which session">${agents.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select>` : ''}
-      ${bar ? clip : ''}
-      <input name="text" autocomplete="off" enterkeyhint="${asks ? 'go' : 'send'}" aria-label="Tell it what to do next" placeholder="${asks ? 'It is asking you something first' : `Tell it what to do next${queued}`}">
-      ${bar ? '' : clip}
-      ${asks ? btn('answer-now', 'Answer', { sid: target.id }, 'small primary') : '<button class="btn small">Send</button>'}${attachedRow(target.id)}</form>`;
+  const field = `name="text" autocomplete="off" enterkeyhint="${asks ? 'go' : 'send'}" aria-label="Tell it what to do next" placeholder="${hint}"`;
+  const pick = agents.length > 1 ? `<select data-change="send-target" data-value="${esc(target.id)}" aria-label="Which session">${agents.map(s => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join('')}</select>` : '';
+  const form = `<form class="tell1${bar ? ' tellbar' : ''}" data-form="send" data-sid="${esc(target.id)}" data-pid="${esc(pid)}" data-key="${bar ? 'nextbar' : 'next'}-${esc(pid || target.id)}">`;
+  const send = `${asks ? btn('answer-now', 'Answer', { sid: target.id }, 'small primary') : '<button class="btn small">Send</button>'}${attachedRow(target.id)}</form>`;
+  if (!bar) return `${form}
+      ${pick}
+      <input ${field}>
+      ${clip}
+      ${send}`;
+  // Every part is always there, hidden or empty: one that came or went would shift the others,
+  // and an update would replace the field, its text and the keyboard with it.
+  return `${form}
+      <div class="tdoing"${pick || (works && pid) ? '' : ' hidden'}><span class="tpick">${pick}</span><span class="tnow"${works && pid ? '' : ' hidden'}>${btn('stop', STOP_LABEL, { sid: target.id }, 'small stop')}<span>${esc(target.activity || 'Working')}</span></span></div>
+      ${clip}
+      <textarea rows="1" ${field}></textarea>
+      ${send}`;
 }
+
+// Under a terminal on a phone, the keys its keyboard lacks (asked for on 2026-12-23). They go in as
+// typed, and leave the keyboard as it is, up or down. While an agent works, Esc is Stop: the same
+// key, which mute also follows up (api_session_stop).
+const STOP_LABEL = '■ Stop';
+const TERM_KEYS = { // name -> [label, what it is, what it types (in application cursor mode)]
+  esc: ['esc', 'Escape', '\x1b'], tab: ['tab', 'Tab', '\t'], left: ['←', 'Left', '\x1b[D', '\x1bOD'], up: ['↑', 'Up', '\x1b[A', '\x1bOA'],
+  down: ['↓', 'Down', '\x1b[B', '\x1bOB'], right: ['→', 'Right', '\x1b[C', '\x1bOC'], enter: ['⏎', 'Enter', '\r'], ctrlc: ['^C', 'Ctrl+C', '\x03'],
+};
+function keysRow(s) {
+  const stop = s.agent && s.state === 'working';
+  return `<div class="tkeys" role="toolbar" aria-label="Keys">${Object.entries(TERM_KEYS).map(([k, [label, name]]) => k === 'esc' && stop
+    ? `<button type="button" class="stop" data-act="stop" ${attrs({ sid: s.id })} title="Stop its turn">${STOP_LABEL}</button>`
+    : `<button type="button" data-act="term-key" ${attrs({ sid: s.id, k })} aria-label="${name}" title="${name}">${label}</button>`).join('')}</div>`;
+}
+document.addEventListener('mousedown', e => { if (e.target.closest?.('.tkeys, .tdoing')) e.preventDefault(); });
+
+// What is typed on the line and not sent is kept, by the page it is on (a project or a session): in
+// `drafts` as it is typed, and by the server a moment later, since a phone drops a page it left. A
+// pref each (`draft.<id>`), so two browsers don't undo each other's. It comes back in an empty line,
+// in any browser, for two weeks.
+const drafts = new Map();  // id -> text, not saved yet
+const draftId = form => form.dataset.pid || form.dataset.sid;
+const draftPref = id => `draft.${id.replace('@', '.')}`;  // a pref's name has no @
+const DRAFT_DAYS = 14;
+function keepDraft(id, text, soon = true) {
+  drafts.set(id, text);
+  clearTimeout(keepDraft.timer);
+  if (soon) keepDraft.timer = setTimeout(saveDrafts, 800); else saveDrafts();
+}
+function saveDrafts() {
+  clearTimeout(keepDraft.timer);
+  if (!drafts.size) return;
+  const set = {}, oldest = nowS() - DRAFT_DAYS * 86400;
+  for (const [k, d] of Object.entries(S.prefs || {})) {  // the old ones, and those of what is gone from here
+    const id = k.startsWith('draft.') && k.slice(6);
+    if (id && (!(d?.t > oldest) || !(id.includes('.') || sess(id) || proj(id)))) set[k] = null;
+  }
+  for (const [id, text] of drafts) {
+    const k = draftPref(id);
+    if (text.trim()) set[k] = { text: text.slice(0, 4000), t: Math.round(nowS()) }; else if (pref(k)) set[k] = null;
+  }
+  drafts.clear();
+  if (!Object.keys(set).length) return;
+  for (const [k, value] of Object.entries(set)) prefWant.set(k, { value, until: Date.now() + 15000 });
+  api('PATCH', '/api/prefs', set).catch(() => {});  // no word of it: the text is still on the line
+}
+function setLine(el, text) {
+  el.value = el.matches('textarea') ? text : text.replace(/\s*\n\s*/g, ' ');
+  growLine(el);
+}
+// As tall as its text, up to what the style allows; it scrolls then.
+function growLine(el) {
+  if (!el.matches('textarea')) return;
+  const top = el.scrollTop;
+  el.style.height = 'auto';
+  if (el.value) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`; else el.style.height = '';
+  el.scrollTop = top;
+}
+function fillLines() {  // after a render, which takes the height off
+  for (const el of $$('form.tell1 [name=text]')) {
+    if (!el._draft) {
+      el._draft = true;
+      const id = draftId(el.form), text = drafts.get(id) ?? pref(draftPref(id))?.text;
+      if (text && !el.value) setLine(el, text);
+    }
+    growLine(el);
+  }
+}
+document.addEventListener('input', e => {
+  if (!e.target.matches?.('form.tell1 [name=text]')) return;
+  growLine(e.target);
+  keepDraft(draftId(e.target.form), e.target.value);
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDrafts(); });
+addEventListener('pagehide', saveDrafts);
 
 // ----- files given to a session (asked for on 2026-12-21): a screenshot pasted or dropped on its
 // terminal has its path typed there, which Claude Code takes as an image; on the line above, it is
@@ -2063,7 +2151,7 @@ function termView(sid) {
   // except while it asks a question, a permission or a plan: the terminal's own bar answers that.
   // Snoozed, it has none, and tellForm's Answer brings it back.
   const bar = !wide.matches && s.agent && !(asking(s) && s.bucket === 'needs') ? tellForm(s, [s], true) : '';
-  return `<div class="tview">${termPane(s)}${bar}</div>`;
+  return `<div class="tview">${termPane(s)}${wide.matches ? '' : keysRow(s)}${bar}</div>`;
 }
 
 function termPane(s, embedded = false) {
@@ -3431,6 +3519,23 @@ const ACTIONS = {
     render();
   },
   'find': () => { const t = terms.get(activeTerm); if (t?.term) openFind(t); },
+  'stop': async d => {
+    const r = await act(api('POST', `/api/sessions/${d.sid}/stop`));
+    if (!r) return;
+    // Stopped before it said anything: the message comes back, to change and send again.
+    const line = $('form.tell1 [name=text]'), back = r.prompt && line && line.form.dataset.sid === d.sid && !line.value;
+    if (back) { setLine(line, r.prompt); keepDraft(draftId(line.form), r.prompt); }
+    toast(back ? 'Stopped: your message is back below' : r.stopped ? 'Stopped' : 'Asked it to stop');
+  },
+  'term-key': d => {
+    const t = terms.get(d.sid);
+    if (!t?.term) return;
+    const [, , seq, app] = TERM_KEYS[d.k];
+    t.term.input(app && t.term.modes.applicationCursorKeysMode ? app : seq);
+  },
+  // The phone's + in the top bar: what New shell and its ▾ are on a wide screen.
+  'add-menu': () => openMenu(innerWidth, $('#top').offsetHeight + 2, menuItem('new-shell', `New shell ${hereText()}`, {}, '', '', 'shell')
+    + menuItem('new-session', 'New session…', {}, '', '', 'agent') + menuItem('new-project', 'New project…', {}, '', '', 'folder')),
   // To the question itself: its Inbox item on a phone, its terminal on a wide screen.
   'answer-now': async d => {
     const s = sess(d.sid);
@@ -3516,6 +3621,7 @@ document.addEventListener('change', e => {
     form.dataset.sid = el.value;
     el.dataset.value = el.value;
     if (form.dataset.pid) tellTo.set(form.dataset.pid, el.value);  // the next render keeps it
+    render();  // Stop, Answer and the paperclip are this one's now
   }
 });
 
@@ -3537,6 +3643,7 @@ document.addEventListener('submit', async e => {
       telling.delete(sid);
       if (!r) break;
       form.reset();
+      if (form.matches('.tell1')) { growLine(form.elements.text); keepDraft(draftId(form), '', false); }
       if (files.length) {  // one attached meanwhile stays, for the next message
         attached.set(sid, (attached.get(sid) || []).filter(x => !files.includes(x)));
         render();
@@ -3678,6 +3785,11 @@ document.addEventListener('submit', async e => {
 // Ctrl+Enter sends a reply from a textarea.
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.matches('form[data-form] textarea')) {
+    e.preventDefault();
+    e.target.form.requestSubmit();
+  }
+  // A phone's line: Enter, its keyboard's Send, sends. A new line is pasted or dictated (or Shift+Enter).
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && e.keyCode !== 229 && e.target.matches('.tellbar textarea')) {
     e.preventDefault();
     e.target.form.requestSubmit();
   }

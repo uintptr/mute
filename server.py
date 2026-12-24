@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import importlib.util
 import ipaddress
+import itertools
 import json
 import logging
 import logging.handlers
@@ -597,6 +598,9 @@ class Session:
         self.activity: str = meta.get("activity", "")
         self.last_message: str = meta.get("last_message", "")
         self.last_prompt: str = meta.get("last_prompt", "")
+        self.prompt = ""  # the last one whole
+        self.interrupted = False  # its turn, and nothing sent since (clear_restored)
+        self.clearing = asyncio.Lock()
         self.queued: list[str] = meta.get("queued", [])
         self.todos: list[dict[str, Any]] = meta.get("todos", [])
         self.notified: float = meta.get("notified", 0)
@@ -879,6 +883,7 @@ class Session:
                 self.pin = None
                 self.seen = True
                 self.last_prompt = short(ev.get("prompt"), 500)
+                self.prompt, self.interrupted = str(ev.get("prompt") or ""), False
                 self.activity = "Thinking"
                 self.set_state("working")
                 self.add_log("you", self.last_prompt)
@@ -949,7 +954,9 @@ class Session:
                     self.add_log("you", "Interrupted it" if ev.get("reason") != "permission_denied"
                                  else "Denied the request")
                 self.set_state("done")
-                self.seen = True
+                self.seen = self.interrupted = True
+                if self.queued:  # its turn is over, as at Stop: they waited there for ever
+                    asyncio.ensure_future(self.deliver_queued())
             case "SubagentStart":
                 self.subagents += 1
             case "SubagentStop":
@@ -973,6 +980,7 @@ class Session:
         from the page (keep_file) are pasted one by one, and what is written around them apart."""
         if not self.term:
             return
+        await self.clear_restored()
         parts = re.split(rf"({re.escape(str(STATE / 'files' / self.id))}/[A-Za-z0-9._-]+)", text)
         if len(parts) == 1 or "claude" not in (self.agent, self.fg_agent) or not self.term.bracketed_paste():
             await self.term.type_text(text)
@@ -982,6 +990,25 @@ class Session:
                 await self.term.type_text(part.strip() + " ", enter=False)
                 await asyncio.sleep(0.5 if i % 2 else 0.1)  # it reads the file before it shows [Image #1]
         await self.term.type_text("")  # Enter
+
+    async def clear_restored(self) -> str:
+        """Interrupted before it said anything, Claude puts the prompt back in its box, where the
+        next message would be added to it: take it out, and return it. Ctrl+U clears a line, then
+        joins it to the one above; unlike Ctrl+C, it does nothing to an empty box."""
+        async with self.clearing:
+            start = " ".join(self.prompt.split())[:40]
+            if not self.interrupted or not self.term or not start:
+                return ""
+            self.interrupted = False
+            if not prompt_box(self.term.lines()).startswith(start):
+                return ""
+            for _ in range(2 * self.prompt.count("\n") + 6):
+                await self.term.write(b"\x15")
+                await asyncio.sleep(0.05)
+                left = prompt_box(self.term.lines())
+                if not left or not (left.startswith(start) or start.startswith(left)):
+                    break  # empty, or Claude's own hint in an empty one
+            return self.prompt
 
     async def deliver_queued(self) -> None:
         await asyncio.sleep(0.5)
@@ -1266,6 +1293,13 @@ def question_step(qs: list[dict[str, Any]], dlg: dict[str, Any]) -> int | None:
 
     those = [i for i, q in enumerate(qs) if fits(q)]
     return those[0] if len(those) == 1 else None
+
+
+def prompt_box(lines: list[str]) -> str:
+    """What is written in Claude's own box, on one line: from the last ❯ to the rule under it."""
+    at = max((i for i, line in enumerate(lines) if line.startswith("❯")), default=len(lines))
+    box = itertools.takewhile(lambda line: not re.match(r"\s*─{10,}", line), lines[at:])
+    return " ".join(" ".join(box).lstrip("❯").split())
 
 
 def answer_summary(need: dict[str, Any], tool: str, ev: dict[str, Any]) -> str:
@@ -4779,6 +4813,30 @@ async def api_session_send(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "queued": False})
 
 
+async def api_session_stop(request: web.Request) -> web.Response:
+    """Interrupt the agent's turn, as Esc does in its terminal: a phone has no such key (asked for
+    on 2026-12-23). Claude's Interrupt hook then ends the turn; another agent is read off its
+    terminal. What was queued for the turn's end is sent then. `prompt`: the message itself, when
+    Claude had said nothing yet and gave it back (clear_restored), for the page's own box."""
+    s = get_session(request)
+    if s.state != "working" or not s.term or not (s.agent or s.fg_agent):
+        raise web.HTTPConflict(text="It isn't working on anything now.")
+    await s.term.write(b"\x1b")
+    if "opencode" in (s.agent, s.fg_agent):  # it asks for a second one
+        await asyncio.sleep(0.3)
+        await s.term.write(b"\x1b")
+    prompt = ""
+    if s.hooks:
+        for _ in range(30):
+            await asyncio.sleep(0.1)
+            if s.state != "working":
+                await asyncio.sleep(0.25)  # its box is drawn
+                prompt = await s.clear_restored()
+                break
+    log.info("session %s (%s): stopped from the page (%s now)", s.id, s.label(), s.state)
+    return web.json_response({"ok": True, "stopped": s.state != "working", "prompt": prompt})
+
+
 # A file given to a session from the page: a screenshot pasted or dropped on its terminal, or a
 # phone's photo (asked for on 2026-12-21). A browser's clipboard is not this computer's, so Claude's
 # own Ctrl+V finds nothing. It is kept in state/files/<session>/ and its path typed, which Claude
@@ -5477,6 +5535,7 @@ def main() -> None:
         web.get("/api/sessions/{id}/log", api_session_log),
         web.post("/api/sessions/{id}/answer", api_session_answer),
         web.post("/api/sessions/{id}/send", api_session_send),
+        web.post("/api/sessions/{id}/stop", api_session_stop),
         web.post("/api/sessions/{id}/files", api_session_file),
         web.get("/api/sessions/{id}/changes", api_changes),
         web.get("/api/sessions/{id}/changes/diff", api_changes_diff),
