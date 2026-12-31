@@ -88,10 +88,13 @@ body.side-hidden #side, body.side-hidden #grip { display: none; }
 .hdot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--work); }
 .hdot.online { background: var(--done); }
 .hdot.offline { background: var(--needs); }
-.hdot.connecting, .hdot.deploying, .hdot.starting { animation: hpulse 1.2s ease-in-out infinite; }
+.hdot.stopped { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.hdot.creating, .hdot.connecting, .hdot.deploying, .hdot.starting { animation: hpulse 1.2s ease-in-out infinite; }
 @keyframes hpulse { 50% { opacity: .35; } }
 .hstate { margin: 0 14px 4px; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hstate.offline { color: var(--needs); }
+.tsec.host .hbox { display: flex; color: var(--soft); }
+.tsec.host .hbox svg { width: 13px; height: 13px; }
 .hlogin { margin: 0 14px 6px; }
 .lerr { color: var(--bad); font-size: 13px; margin: 0; }
 [data-wt-hint].bad { color: var(--bad); }
@@ -294,7 +297,8 @@ pre.code { font: 12.5px/1.5 var(--mono); background: #000; color: #D5D9DF; borde
 .dots { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
 
 /* ---------- one project */
-.phead { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; max-width: 900px; }
+.phead { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+.phead:not(.slim) > :not(h1) { max-width: 900px; }  /* its buttons end where the cards do */
 .phead h1 { font-size: 26px; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 /* With a session open in the page, its head is one line; what doesn't fit is cut from the path. */
 .phead.slim { flex-direction: row; align-items: center; gap: 4px 10px; margin-bottom: 8px; max-width: none; min-width: 0; }
@@ -477,6 +481,10 @@ dialog h2 { font-size: 18px; }
 .radios label:has(input:checked) { border-color: var(--needs); background: var(--needs-bg); }
 .buttons { display: flex; gap: 10px; justify-content: flex-end; }
 .btnrow { display: inline-flex; gap: 8px; }
+.textlink { border: 0; padding: 0; background: none; font: inherit; color: var(--work); cursor: pointer; }
+.textlink:hover { text-decoration: underline; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+@media (max-width: 560px) { .pair { grid-template-columns: 1fr; gap: 14px; } }
 dialog.wide { width: min(1000px, calc(100vw - 24px)); }
 dialog pre.code { max-height: 60vh; }
 .palette input { width: 100%; background: var(--bg); border: 1px solid var(--line2); border-radius: 8px; padding: 11px 12px; }
@@ -604,7 +612,7 @@ dialog pre.code { max-height: 60vh; }
 .menu .mico { position: absolute; left: 8px; top: 0; bottom: 0; width: 17px; display: flex; align-items: center; justify-content: center; color: var(--soft); }
 .menu .mico.shell svg { width: 15px; height: 15px; }
 .menu .mico.agent svg { width: 13px; height: 13px; }
-.menu .mico.folder svg, .menu .mico.worktree svg { width: 16px; height: 16px; }
+.menu .mico.folder svg, .menu .mico.worktree svg, .menu .mico.container svg { width: 16px; height: 16px; }
 .menu button[role=menuitem]:hover .mico, .menu button[role=menuitem]:focus-visible .mico { color: var(--fg); }
 .menu button[role=menuitem].danger { color: var(--bad); }
 .menu button[role=menuitem].danger:hover, .menu button[role=menuitem].danger:focus-visible { background: var(--bad-bg); }

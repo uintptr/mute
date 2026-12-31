@@ -98,9 +98,11 @@ def master(path: str, argv: list[str]) -> int:
     clients: dict[socket.socket, bytearray] = {}
 
     def drop(c: socket.socket) -> None:
-        sel.unregister(c)
-        clients.pop(c, None)
-        c.close()
+        # Once: one that leaves as the program writes is found gone twice in the same round, and an
+        # error here would end the session (2026-12-31: a shell gone as it started).
+        if clients.pop(c, None) is not None:
+            sel.unregister(c)
+            c.close()
 
     while True:
         for key, _ in sel.select():
@@ -119,12 +121,17 @@ def master(path: str, argv: list[str]) -> int:
                     except OSError:
                         drop(c)
             elif key.data == "listen":
-                c, _ = listener.accept()
+                try:
+                    c, _ = listener.accept()
+                except OSError:
+                    continue
                 c.settimeout(5)  # a client that stops reading is dropped, not waited on forever
                 clients[c] = bytearray()
                 sel.register(c, selectors.EVENT_READ, "client")
             else:
                 c = key.fileobj
+                if c not in clients:
+                    continue  # dropped a moment ago, by what the program wrote
                 try:
                     chunk = c.recv(65536)
                 except OSError:
@@ -179,7 +186,7 @@ def attach(path: str) -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     try:
         if interactive:
-            tty.setraw(0)
+            tty.setraw(0, termios.TCSANOW)  # not FLUSH, the default: it drops what is typed already
             send(b"r", struct.pack("!HH", *winsize(0)))
         sel = selectors.DefaultSelector()
         sel.register(0, selectors.EVENT_READ, "in")

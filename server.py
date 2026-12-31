@@ -22,6 +22,7 @@ import glob
 import hashlib
 import hmac
 import importlib.util
+import io
 import ipaddress
 import json
 import logging
@@ -44,9 +45,10 @@ import tempfile
 import termios
 import time
 import tomllib
+import tty
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import IO, Any, ClassVar
 from urllib.parse import quote, urlparse
 
 import aiohttp
@@ -96,6 +98,7 @@ DTACH_CMD: list[str] = [DTACH] if DTACH else []
 CLAUDE_DIR: Path | None = None
 CLAUDE_VERSION = ""
 CLAUDE_ARGS = ""
+IMAGE_PATH = ""  # (in a container) the PATH its image has, for its sessions
 CLAUDE_STATE: dict[str, str] = {"state": "", "detail": ""}
 CLAUDE_TASK: asyncio.Task[None] | None = None  # install_claude, started again for a new version
 # A Claude version, as `claude --version` gives it and as it goes into a URL and a folder name.
@@ -148,7 +151,12 @@ def find_program(name: str) -> str:
     return shutil.which(name) or shutil.which(name, path=os.pathsep.join(map(str, extra))) or ""
 
 
-AVAILABLE = [a for a in ("claude", "opencode", "codex") if find_program(a)]
+def agents_here() -> list[str]:
+    """The agents that can be started here. In a container Claude is where the other side put it."""
+    return [a for a in ("claude", "opencode", "codex") if find_program(a) or (a == "claude" and claude_bin_dir() and os.path.exists(f"{claude_bin_dir()}/claude"))]
+
+
+AVAILABLE: list[str] = []  # agents_here(), at the start and every 15 s: one can be installed meanwhile
 
 ID = re.compile(r"^[0-9a-z]{1,32}$")
 AGENTS = ("claude", "codex", "opencode", "gemini", "aider")
@@ -253,12 +261,12 @@ def asks_for_work(args: str) -> bool:
 
 
 async def run(*args: str, cwd: str | None = None, timeout: float = 30,
-              env: dict[str, str] | None = None) -> tuple[int, str, str]:
+              env: dict[str, str] | None = None, data: bytes | None = None) -> tuple[int, str, str]:
     try:
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
+            *args, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL if data is None else asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        out, err = await asyncio.wait_for(proc.communicate(data), timeout)
     except (OSError, asyncio.TimeoutError) as e:
         return -1, "", str(e)
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
@@ -333,6 +341,7 @@ def snapshot() -> dict[str, Any]:
     }
     if not REMOTE:
         snap["remote_dir"] = str(remote_settings()["dir"]).strip("/")
+        snap["docker"] = bool(docker_program())  # whether to offer containers
     if REMOTE:
         snap["remote"] = {"claude": CLAUDE_STATE}
     return snap
@@ -374,6 +383,10 @@ class Term:
         self.peeking = asyncio.Lock()
         self.master, slave = os.openpty()
         set_winsize(self.master, *size)
+        # Raw from the start, not once the client gets to it: until then this side would echo what
+        # is typed, and a client that flushes its input as it starts would lose it (2026-12-30: a
+        # new session's command, one time in four, with four containers starting at once).
+        tty.setraw(slave, termios.TCSANOW)
         self.proc = subprocess.Popen(
             [*DTACH_CMD, "-a", str(sock_path(session.id)), "-E", "-z", "-r", "winch"],
             stdin=slave, stdout=slave, stderr=slave,
@@ -823,10 +836,13 @@ class Session:
         # (Through bash itself when it is the shell: dash drops the exported function.) On
         # another computer bash reads mute's rcfile, which puts mute's PATH back after the profile.
         rc = REMOTE and bash
+        plain = REMOTE and os.path.basename(SHELL) in ("sh", "ash", "dash")
+        if plain:
+            env["ENV"] = str(RCFILE)
         proc = await asyncio.create_subprocess_exec(
             *DTACH_CMD, "-n", str(sock_path(sid)), "-z",
             SHELL if bash else "/bin/sh", "-c",
-            'echo $$ > "$1"; exec "$2" --rcfile "$3" -i' if rc else 'echo $$ > "$1"; exec "$2" -l',
+            'echo $$ > "$1"; exec "$2" --rcfile "$3" -i' if rc else 'echo $$ > "$1"; exec "$2" -i' if plain else 'echo $$ > "$1"; exec "$2" -l',
             "mute", str(pid_path(sid)), SHELL, str(RCFILE), cwd=cwd, env=env)
         if await proc.wait() != 0:
             raise web.HTTPInternalServerError(text="dtach failed to start the session")
@@ -1780,6 +1796,8 @@ def answer_summary(need: dict[str, Any], tool: str, ev: dict[str, Any]) -> str:
 
 
 PS = shutil.which("ps")
+if PS and os.path.basename(os.path.realpath(PS)) in ("busybox", "toybox"):  # Alpine's: no tpgid, no -p
+    PS = None
 
 
 def proc_table_linux() -> dict[int, tuple[int, int, int, str]]:
@@ -1882,7 +1900,14 @@ async def command_loop() -> None:
 
 
 async def scan_loop() -> None:
+    global AVAILABLE
+    looked = 0.0
     while True:
+        if now() - looked > 15:
+            looked = now()
+            if (agents := agents_here()) != AVAILABLE:
+                AVAILABLE = agents
+                Bus.changed(save=False)
         await asyncio.sleep(2)
         procs = await proc_table()
         if procs is None:
@@ -2196,15 +2221,35 @@ def new_project(body: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
+def typed_folder(value: Any) -> str:
+    """A folder as it was typed, or "": from the home folder unless it starts with / or ~, as the
+    suggestions take it (complete_folder); one picked from those ends in /."""
+    text = str(value or "").strip()
+    return os.path.normpath(os.path.join(Path.home(), os.path.expanduser(text))) if text else ""
+
+
+def need_folder(folder: str, make: bool) -> None:
+    """The folder of a project or a session is there, or made when that was asked for (the page
+    offers it: another computer, or a container, starts with none)."""
+    if os.path.isdir(folder):
+        return
+    if not make:
+        raise web.HTTPBadRequest(text=f"No such folder: {folder}")
+    try:
+        os.makedirs(folder)
+    except OSError as e:
+        raise web.HTTPConflict(text=f"{folder} could not be made: {e.strerror}") from None
+    log.info("made the folder %s", folder)
+
+
 def update_project(p: dict[str, Any], body: dict[str, Any]) -> None:
     for key in ("name", "goal"):
         if key in body:
             p[key] = str(body[key] or "").strip()[:500 if key == "goal" else 80]
     if "repo" in body:
-        repo = os.path.expanduser(str(body["repo"] or "").strip())
-        repo = os.path.normpath(repo) if repo else ""  # a folder picked from the suggestions ends in /
-        if repo and not os.path.isdir(repo):
-            raise web.HTTPBadRequest(text=f"No such folder: {repo}")
+        repo = typed_folder(body["repo"])
+        if repo:
+            need_folder(repo, body.get("mkdir") is True)
         p["repo"] = repo
         if not repo:  # what came from the old folder goes with it, in the reply already
             p["branch"] = ""
@@ -2476,8 +2521,8 @@ def git_env() -> dict[str, str]:
             "GIT_SSH_COMMAND": os.environ.get("GIT_SSH_COMMAND") or "ssh -o BatchMode=yes"}
 
 
-async def git(path: str, *args: str, timeout: float = 30) -> tuple[int, str, str]:
-    return await run("git", "-C", path, *args, timeout=timeout, env=git_env())
+async def git(path: str, *args: str, timeout: float = 30, data: bytes | None = None) -> tuple[int, str, str]:
+    return await run("git", "-C", path, *args, timeout=timeout, env=git_env(), data=data)
 
 
 async def main_worktree(path: str) -> str:
@@ -2729,7 +2774,10 @@ async def api_project_worktree(request: web.Request) -> web.Response:
     else:
         base = await default_base(main)  # not tracked: a push must not go to the base's branch
         args, how = ["worktree", "add", "--no-track", "-b", branch, folder, base], f"a new branch {branch} from {base}"
-    os.makedirs(worktree_root(main), exist_ok=True)
+    try:
+        os.makedirs(worktree_root(main), exist_ok=True)
+    except OSError as e:
+        raise web.HTTPConflict(text=f"{worktree_root(main)}: {e.strerror}") from None
     code, _, err = await git(main, *args, timeout=300)
     if code != 0:
         with contextlib.suppress(OSError):
@@ -3544,6 +3592,7 @@ async def terminal_paths(s: "Session", names: list[str]) -> dict[str, str]:
 
 HOSTS: dict[str, "Remote"] = {}
 HOST_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+FAR_ID = re.compile(r"^[\w.:-]{0,128}$", re.ASCII)  # the others: a conversation's, a request's
 REMOTE_ID = re.compile(r"^([0-9a-z]{1,32})@([a-z0-9][a-z0-9-]{0,30})$")
 SSH_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@%+-]{0,200}$")  # an alias or user@host; never an option
 SSH_OPTS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
@@ -3575,18 +3624,43 @@ def remote_settings() -> dict[str, Any]:
     return {**REMOTE_DEFAULTS, **(CONFIG.get("remote") or {})}
 
 
+def check_state(data: dict[str, Any]) -> None:
+    """Another computer's state can go into the page's (snapshot): it has the shape of one, and
+    nothing in it that json gives back in a form no browser reads. What an agent runs there can put
+    itself in mute's place, and one bad state would stop the page for every computer."""
+    def sound(v: Any, deep: int = 40) -> bool:
+        if isinstance(v, dict):
+            return deep > 0 and all(sound(x, deep - 1) for x in v.values())
+        if isinstance(v, list):
+            return deep > 0 and all(sound(x, deep - 1) for x in v)
+        return not isinstance(v, float) or math.isfinite(v)
+
+    def has(d: dict[str, Any], kind: type, *keys: str) -> bool:
+        return all(isinstance(d.get(k), (kind, type(None))) for k in keys)
+
+    ok = has(data, list, "sessions", "projects", "notes", "agents") and has(data, dict, "remote", "held") and has(data, str, "default_folder")
+    ok = ok and all(isinstance(x, str) for x in data.get("agents") or []) and all(isinstance(x, dict) for x in data.get("notes") or [])
+    ok = ok and has(data.get("remote") or {}, dict, "claude") and has(data.get("held") or {}, str, "unlock") and has(data.get("held") or {}, list, "names")
+    if not ok or not sound(data):
+        raise RuntimeError("what it says of itself makes no sense: something there may have taken mute's place")
+
+
 def tag_ids(host: str, value: Any) -> Any:
-    """What another computer's mute says, with its session and project ids made `id@host`."""
+    """What another computer's mute says, with its session and project ids made `id@host`. An id that
+    no mute gives is dropped: what an agent runs there can put itself in mute's place."""
     if isinstance(value, list):
         return [tag_ids(host, v) for v in value]
     if not isinstance(value, dict):
         return value
     out = dict(value)
     for k in ("id", "project", "parent", "session"):
-        if isinstance(out.get(k), str) and ID.match(out[k]):
-            out[k] = f"{out[k]}@{host}"
+        v = out.get(k)
+        if isinstance(v, str):
+            out[k] = f"{v}@{host}" if ID.match(v) else v if FAR_ID.match(v) else ""
+        elif isinstance(v, (dict, list)):
+            out[k] = tag_ids(host, v)
     if isinstance(out.get("sessions"), list):
-        out["sessions"] = [f"{x}@{host}" if isinstance(x, str) and ID.match(x) else x for x in out["sessions"]]
+        out["sessions"] = [f"{x}@{host}" if isinstance(x, str) and ID.match(x) else tag_ids(host, x) if isinstance(x, dict) else "" for x in out["sessions"]]
     if isinstance(out.get("last_event"), dict):
         out["last_event"] = tag_ids(host, out["last_event"])
     return out
@@ -3603,12 +3677,11 @@ def split_id(value: Any) -> tuple[str, str]:
 _BUNDLE: tuple[str, bytes] | None = None
 
 
-def tar_bytes(members: list[tuple[str, bytes, int]]) -> bytes:
-    import io
+def tar_bytes(members: list[tuple[str, bytes, int]], level: int = 6) -> bytes:
     import tarfile
 
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=level) as tar:
         for name, data, mode in members:
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.mtime = len(data), mode, int(time.time())
@@ -3646,21 +3719,26 @@ def uv_triple(system: str, machine: str) -> str:
     return f"{arch}-apple-darwin" if system == "darwin" else ""
 
 
-async def uv_binary(system: str, machine: str) -> bytes:
+# Whether the programs there are musl's (Alpine), in sh. Its loader alone doesn't say so: Debian's
+# package `musl` puts one beside glibc's. ldd says whose it is; without one, a loader and no other.
+MUSL_PROBE = """if command -v ldd >/dev/null 2>&1; then case "$(ldd --version 2>&1)" in *musl*) echo musl=1;; esac
+elif ls /lib/ld-musl-* >/dev/null 2>&1 && ! ls /lib*/ld-linux* >/dev/null 2>&1; then echo musl=1; fi"""
+
+
+async def uv_binary(system: str, machine: str, musl: bool = False) -> bytes:
     """uv for that computer: this one's own when it is the same kind, else uv's release for it
-    (at this uv's version), checked against its sha256 and kept in <state>/cache."""
+    (at this uv's version), checked against its sha256 and kept in <state>/cache. On a musl one
+    (Alpine) always the release, which is static: this one's own may need glibc."""
     triple = uv_triple(system, machine)
     if not triple:
         raise RuntimeError(f"no uv for {system} on {machine}")
     local = shutil.which("uv") or find_program("uv")
-    if local and triple == uv_triple(platform.system(), platform.machine()):
+    if local and not musl and triple == uv_triple(platform.system(), platform.machine()):
         return Path(local).resolve().read_bytes()
     version = await version_here("uv") or "latest"
     cached = STATE / "cache" / f"uv-{version}-{triple}" / "uv"
     if cached.exists():
         return cached.read_bytes()
-    import hashlib
-    import io
     import tarfile
 
     base = f"{UV_RELEASES}/{version}" if version != "latest" else "https://github.com/astral-sh/uv/releases/latest/download"
@@ -3780,9 +3858,18 @@ def claude_state_prefs() -> dict[str, Any]:
             if k in CLAUDE_STATE_KEYS or (isinstance(v, bool) and CLAUDE_STATE_FLAGS.search(k))}
 
 
+def claude_trusts(folder: str) -> bool:
+    """Whether the person has told Claude here that they trust this folder, or one it is in (as
+    Claude looks it up): its "Trust this folder?"."""
+    projects = (read_json(claude_state_file(), {}) or {}).get("projects") or {}
+    return any(isinstance(p := projects.get(str(f)), dict) and p.get("hasTrustDialogAccepted") is True
+               for f in (Path(folder), *Path(folder).parents))
+
+
 async def api_claude_state(request: web.Request) -> web.Response:
     """(The remote side.) The other side's Claude preferences, merged into this Claude's state
-    file; the rest of the file (its projects, its machine id, its login) is left as it is."""
+    file, and the folders trusted there that are the same here (`trust`: a container's); the rest
+    of the file (its projects, its machine id, its login) is left as it is."""
     prefs = await body_json(request)
     if not os.environ.get("CLAUDE_CONFIG_DIR"):
         raise web.HTTPConflict(text="no CLAUDE_CONFIG_DIR here")
@@ -3794,8 +3881,14 @@ async def api_claude_state(request: web.Request) -> web.Response:
     except (OSError, ValueError) as e:  # being written by a Claude: next time
         raise web.HTTPConflict(text=f"{path}: {e}") from None
     changed = sorted(k for k, v in prefs.items() if (k in CLAUDE_STATE_KEYS or CLAUDE_STATE_FLAGS.search(k)) and state.get(k) != v)
+    trust = [f for f in prefs.get("trust") or [] if isinstance(f, str) and f.startswith("/")]
+    projects = state.setdefault("projects", {}) if trust else {}
+    for folder in trust:
+        if (known := projects.setdefault(folder, {})).get("hasTrustDialogAccepted") is not True:
+            known["hasTrustDialogAccepted"] = True
+            changed.append(f"trust in {folder}")
     if changed:
-        state.update({k: prefs[k] for k in changed})
+        state.update({k: prefs[k] for k in changed if k in prefs})
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".mute")
         tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
@@ -3870,15 +3963,19 @@ def tls_context() -> ssl.SSLContext:
 
 def write_rcfile() -> None:
     """What bash starts with over there: the files a login shell reads, then mute's commands
-    and its Claude back in front of PATH, which /etc/profile resets on Debian and Ubuntu."""
+    and its Claude back in front of PATH, which /etc/profile resets on Debian and Ubuntu. In a
+    container that loses its image's own PATH too (Go's and Rust's images have their tools there):
+    it is put back before the user's own files, which may put theirs in front. A plain sh (Alpine)
+    reads it too, through ENV, without bash's files."""
     front = ":".join(x for x in (str(BIN), claude_bin_dir()) if x)
-    RCFILE.write_text("# Written by mute: its sessions' bash reads this instead of ~/.bashrc.\n"
+    bash = ("if [ -r ~/.bash_profile ]; then . ~/.bash_profile\n"
+            "elif [ -r ~/.bash_login ]; then . ~/.bash_login\n"
+            "elif [ -r ~/.profile ]; then . ~/.profile\n"
+            "fi\n") if os.path.basename(SHELL) == "bash" else "[ -r ~/.profile ] && . ~/.profile\n"
+    image = f"PATH={shlex.quote(IMAGE_PATH)}:\"$PATH\"\n" if IMAGE_PATH else ""
+    RCFILE.write_text("# Written by mute: its sessions' shell reads this instead of ~/.bashrc.\n"
                       "[ -r /etc/profile ] && . /etc/profile\n"
-                      "if [ -r ~/.bash_profile ]; then . ~/.bash_profile\n"
-                      "elif [ -r ~/.bash_login ]; then . ~/.bash_login\n"
-                      "elif [ -r ~/.profile ]; then . ~/.profile\n"
-                      "fi\n"
-                      f"PATH={shlex.quote(front)}:\"$PATH\"\n")
+                      f"{image}{bash}PATH={shlex.quote(front)}:\"$PATH\"\n")
 
 
 def claude_bin_dir() -> str:
@@ -3894,76 +3991,107 @@ def claude_wanted_here() -> bool:
     return bool(REMOTE and CLAUDE_DIR and CLAUDE_VERSION and CLAUDE_VERSION != "none")
 
 
-async def install_claude() -> None:
-    """(The remote side.) The Claude asked for (CLAUDE_VERSION), from Anthropic's downloads,
-    checked against the manifest's sha256 (as claude.ai/install.sh does), into a folder of its
-    own; then bin/claude points to it (asked for on 2026-12-16: Claude follows the other side's
-    as it updates). A Claude already running keeps the binary it started with: the version
-    `claude` pointed to before stays for it, and older ones are removed, as Claude's own updater
-    does with its versions."""
-    import hashlib
+def part_file(target: Path) -> Path:
+    """What `target` is written as until it is whole. One of its own each time: a download given
+    up (its container deleted) goes on in its thread, beside the next."""
+    return target.with_name(f"{target.name}.{os.urandom(4).hex()}.part")
+
+
+def download_claude(version: str, plat: str, target: Path, base: str, say: Callable[[int], None]) -> None:
+    """Claude `version` for `plat` from Anthropic's downloads, checked against the manifest's
+    sha256 (as claude.ai/install.sh does), into `target`. `say` gets the percentage. Blocking."""
     import urllib.request
 
+    tls = tls_context()
+    with urllib.request.urlopen(f"{base}/{version}/manifest.json", timeout=30, context=tls) as r:
+        entry = json.load(r)["platforms"][plat]
+    size, h, got, said = int(entry.get("size") or 0), hashlib.sha256(), 0, -1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = part_file(target)
+    try:
+        with urllib.request.urlopen(f"{base}/{version}/{plat}/claude", timeout=60, context=tls) as r, part.open("wb") as f:
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                h.update(chunk)
+                got += len(chunk)
+                if size and got * 100 // size != said:
+                    said = got * 100 // size
+                    say(said)
+        if h.hexdigest() != entry["checksum"]:
+            raise ValueError("the download does not match the manifest's checksum")
+        part.chmod(0o755)
+        part.replace(target)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def point_claude(folder: Path, version: str, name: str = "claude") -> str:
+    """folder/bin/claude (or `name`) pointed to `version`, through a rename: never a moment without
+    it. The version it pointed to before stays, for the ones still running from it; older ones
+    are removed, as Claude's own updater does with its versions. Returns the one before."""
+    link = folder / "bin" / name
+    before = os.readlink(link).split("/")[1] if link.is_symlink() else ""  # ../<version>/claude
+    if before != version:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        tmp = link.with_name(f"{name}.new")
+        tmp.unlink(missing_ok=True)
+        tmp.symlink_to(f"../{version}/{name}")
+        tmp.replace(link)
+    for old in folder.iterdir():
+        if old.is_dir() and old.name not in (version, "bin", before):
+            shutil.rmtree(old, ignore_errors=True)
+    return before
+
+
+def can_write(path: Path) -> bool:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return os.access(path, os.W_OK)
+
+
+async def install_claude() -> None:
+    """(The remote side.) The Claude asked for (CLAUDE_VERSION), in a folder of its own; then
+    bin/claude points to it (asked for on 2026-12-16: Claude follows the other side's as it
+    updates). A Claude already running keeps the binary it started with. In a container the
+    folder is the other side's store, read-only: it is put there from outside."""
     global AVAILABLE
     version = CLAUDE_VERSION
     if not claude_wanted_here() or not CLAUDE_DIR:
         return
-    link = CLAUDE_DIR / "bin" / "claude"
-    before = os.readlink(link) if link.is_symlink() else ""  # ../<version>/claude
-    target = CLAUDE_DIR / version / "claude"
-    what = f"updating Claude to {version}" if before else f"downloading Claude {version}"
-    while not target.exists():
-        plat = claude_platform()
-        if not plat:
-            CLAUDE_STATE.update(state="error", detail=f"no Claude build for {platform.system()} on {platform.machine()}")
+    target, link = CLAUDE_DIR / version / "claude", CLAUDE_DIR / "bin" / "claude"
+    if can_write(CLAUDE_DIR):
+        what = f"updating Claude to {version}" if link.is_symlink() else f"downloading Claude {version}"
+        while not target.exists():
+            plat = claude_platform()
+            if not plat:
+                CLAUDE_STATE.update(state="error", detail=f"no Claude build for {platform.system()} on {platform.machine()}")
+                Bus.changed(save=False)
+                return
+            loop = asyncio.get_running_loop()
+
+            def say(pct: int) -> None:
+                CLAUDE_STATE["detail"] = f"{what}: {pct}%"
+                loop.call_soon_threadsafe(Bus.changed, False)
+
+            CLAUDE_STATE.update(state="installing", detail=what)
             Bus.changed(save=False)
-            return
-        loop = asyncio.get_running_loop()
-        tls = tls_context()
-
-        def fetch() -> None:
-            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{version}/manifest.json", timeout=30, context=tls) as r:
-                entry = json.load(r)["platforms"][plat]
-            size, h, got = int(entry.get("size") or 0), hashlib.sha256(), 0
-            target.parent.mkdir(parents=True, exist_ok=True)
-            part = target.with_name("claude.part")
-            with urllib.request.urlopen(f"{CLAUDE_DOWNLOADS}/{version}/{plat}/claude", timeout=60, context=tls) as r, part.open("wb") as f:
-                while chunk := r.read(1 << 20):
-                    f.write(chunk)
-                    h.update(chunk)
-                    got += len(chunk)
-                    if size:
-                        CLAUDE_STATE["detail"] = f"{what}: {got * 100 // size}%"
-                        loop.call_soon_threadsafe(Bus.changed, False)
-            if h.hexdigest() != entry["checksum"]:
-                part.unlink(missing_ok=True)
-                raise ValueError("the download does not match the manifest's checksum")
-            part.chmod(0o755)
-            part.replace(target)
-
-        CLAUDE_STATE.update(state="installing", detail=what)
+            log.info("installing Claude %s (%s) in %s", version, plat, target.parent)
+            try:
+                await asyncio.to_thread(download_claude, version, plat, target, CLAUDE_DOWNLOADS, say)
+            except Exception as e:  # noqa: BLE001 - say so, and try again later
+                CLAUDE_STATE.update(state="error", detail=f"Claude {version}: {short(e, 200)}")
+                log.warning("installing Claude %s failed: %s", version, e)
+                Bus.changed(save=False)
+                await asyncio.sleep(600)
+        before = point_claude(CLAUDE_DIR, version)
+        if before != version:
+            log.info("claude is now Claude %s%s", version, f" (was {before})" if before else "")
+    else:
+        CLAUDE_STATE.update(state="installing", detail=f"waiting for Claude {version}")
         Bus.changed(save=False)
-        log.info("installing Claude %s (%s) in %s", version, plat, target.parent)
-        try:
-            await asyncio.to_thread(fetch)
-        except Exception as e:  # noqa: BLE001 - say so, and try again later
-            CLAUDE_STATE.update(state="error", detail=f"Claude {version}: {short(e, 200)}")
-            log.warning("installing Claude %s failed: %s", version, e)
-            Bus.changed(save=False)
-            await asyncio.sleep(600)
-    want = f"../{version}/claude"
-    if before != want:  # a new link put in place of the old one: never a moment without claude
-        link.parent.mkdir(parents=True, exist_ok=True)
-        tmp = link.with_name("claude.new")
-        tmp.unlink(missing_ok=True)
-        tmp.symlink_to(want)
-        tmp.replace(link)
-        log.info("claude is now Claude %s%s", version, f" (was {before.split('/')[1]})" if before.count("/") == 2 else "")
-    keep = {version, "bin"} | ({before.split("/")[1]} if before.count("/") == 2 else set())
-    for old in CLAUDE_DIR.iterdir():
-        if old.is_dir() and old.name not in keep:
-            shutil.rmtree(old, ignore_errors=True)
-    AVAILABLE = [a for a in ("claude", "opencode", "codex") if find_program(a) or (a == "claude" and target.exists())]
+        while not target.exists() or not link.exists():
+            await asyncio.sleep(1)
+    AVAILABLE = agents_here()
     CLAUDE_STATE.update(state="ready", detail=f"Claude {version}")
     Bus.changed(save=False)
 
@@ -3993,6 +4121,14 @@ async def api_remote_claude(request: web.Request) -> web.Response:
 
 
 # -- this side: one Remote per other computer
+
+class Stopped(RuntimeError):
+    """A container that isn't running."""
+
+
+class NotMade(RuntimeError):
+    """A container docker did not make: its image, or its settings."""
+
 
 class SshError(RuntimeError):
     """ssh failed; `said` is everything it wrote, for login_need."""
@@ -4041,6 +4177,19 @@ async def askpass(path: Path, answer: Callable[[str], str | None]) -> AsyncItera
         server.close()
         await server.wait_closed()
         path.unlink(missing_ok=True)
+
+
+def claude_token() -> str:
+    """The `claude setup-token` token another computer or a container logs in with, or ""."""
+    path = str(remote_settings()["claude_token_file"] or "")
+    try:
+        return Path(path).expanduser().read_text().strip() if path else ""
+    except FileNotFoundError as e:
+        if "claude_token_file" in (CONFIG.get("remote") or {}):  # the default one is optional
+            log.warning("[remote] claude_token_file: %s", e)
+    except OSError as e:
+        log.warning("[remote] claude_token_file: %s", e)
+    return ""
 
 
 class Remote:
@@ -4209,14 +4358,19 @@ class Remote:
         return {"name": self.name, "ssh": self.ssh, "fixed": self.fixed, "state": self.state,
                 "detail": self.detail, "since": self.since, "home": self.info.get("home", ""),
                 "system": " ".join(x for x in (self.info.get("os", ""), self.info.get("arch", "")) if x),
-                "agents": snap.get("agents", []) if self.state == "online" else [],
-                "default_folder": snap.get("default_folder", ""),
-                "claude": (snap.get("remote") or {}).get("claude", {}),
+                "agents": snap.get("agents") or [] if self.state == "online" else [],
+                "default_folder": snap.get("default_folder") or "",
+                "claude": (snap.get("remote") or {}).get("claude") or {},
                 "need": self.need, "by_password": self.by_password,
                 "held": tag_held(self.name, snap.get("held")) if self.state == "online" else None}
 
     def start(self) -> None:
         self.task = asyncio.create_task(self.run())
+
+    @property
+    def how(self) -> str:
+        """How it is reached, as the page and the log say it."""
+        return f"ssh {self.ssh}"
 
     async def run(self) -> None:
         backoff = 5
@@ -4227,15 +4381,19 @@ class Remote:
                 self.set("offline", "the connection dropped; reconnecting")
             except asyncio.CancelledError:
                 raise
+            except Stopped as e:  # a container: somebody's to start again; looked at now and then
+                self.need, backoff = "", 10
+                self.set("stopped", str(e))
             except Exception as e:  # noqa: BLE001 - shown in the Explorer, tried again
-                self.need = login_need(e.said) if isinstance(e, SshError) else ""
+                self.need = login_need(e.said) if isinstance(e, SshError) else "make" if isinstance(e, NotMade) else ""
                 self.set("offline", "ubw, which has your key, is locked: tried again once it is unlocked" if UBW_LOCKED and self.need == "password"
                          else NEEDS.get(self.need) or short(e, 300))
                 log.warning("computer %s: %s", self.name, e)
             await self.close_link()
             if self.need:
                 # Not again by itself: it waits for Log in (or Try again now). A password is
-                # the user's to give, and a computer may ban an address whose logins keep failing.
+                # the user's to give, and a computer may ban an address whose logins keep failing;
+                # an image that did not build or download would not the next time either.
                 await self.wake.wait()
                 self.wake.clear()
                 backoff = 5
@@ -4247,7 +4405,7 @@ class Remote:
             self.wake.clear()
             backoff = min(backoff * 2, 300)
 
-    async def ssh_run(self, script: str, data: bytes = b"", timeout: float = 120) -> str:
+    async def far_run(self, script: str, data: bytes = b"", timeout: float = 120) -> str:
         """`sh -c script` there, `data` on its stdin; its stdout, or an error with what it said."""
         cmd = self.ssh_cmd(self.ssh, "sh -c " + shlex.quote(script))
         try:
@@ -4268,19 +4426,20 @@ class Remote:
         cfg = remote_settings()
         version, data = bundle()
         self.need, self.by_password = "", is_alive(self.ctl)
-        self.set("connecting", f"ssh {self.ssh}" + (" (logged in with a password)" if self.by_password else ""))
-        out = await self.ssh_run(f'D={self.dir}; V={version}\n'
+        self.set("connecting", self.how + (" (logged in with a password)" if self.by_password else ""))
+        out = await self.far_run(f'D={self.dir}; V={version}\n'
                                  'echo "home=$HOME"; echo "os=$(uname -s)"; echo "arch=$(uname -m)"\n'
-                                 '[ -f "$D/bin/$V/server.py" ] && [ ! -L "$D/bin/$V" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo "uv=$("$D/tools/uv" --version 2>/dev/null || echo ?)"\nexit 0', timeout=60)
+                                 '[ -f "$D/bin/$V/server.py" ] && [ ! -L "$D/bin/$V" ] && echo bundle=1\n[ -x "$D/tools/uv" ] && echo "uv=$("$D/tools/uv" --version 2>/dev/null || echo ?)"\n'
+                                 f'{MUSL_PROBE}\nexit 0', timeout=60)
         self.info = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         if not self.info.get("home"):
-            raise RuntimeError(f"ssh {self.ssh}: no answer from its shell")
+            raise RuntimeError(f"{self.how}: no answer from its shell")
         if self.info.get("bundle") != "1":
             self.set("deploying", f"copying mute ({len(data) // 1024} KB)")
             # Each older version gives way to a link to this one: the sessions started from it
             # keep its path for good (MUTE_BIN, PATH, the hooks a running Claude loaded), and
             # with the folder just deleted, every tool call there said "mute-hook: not found".
-            await self.ssh_run(f'D={self.dir}; V={version}; mkdir -p "$D/bin" && chmod 700 "$D" && cd "$D/bin" && '
+            await self.far_run(f'D={self.dir}; V={version}; mkdir -p "$D/bin" && chmod 700 "$D" && cd "$D/bin" && '
                                'rm -rf "$V.tmp" && mkdir "$V.tmp" && tar -xzf - -C "$V.tmp" && rm -rf "$V" && mv "$V.tmp" "$V" && '
                                'for old in *; do [ "$old" = "$V" ] || { rm -rf "$old" && ln -s "$V" "$old"; } || exit 1; done', data, timeout=300)
         # uv: copied when missing, and again when this one's version changed (asked for on
@@ -4290,45 +4449,46 @@ class Remote:
         old = there.split()[1] if len(there.split()) > 1 else ""
         if not there or (here and old != here):
             self.set("deploying", "copying uv" if not there else f"updating uv to {here}")
-            uv = await uv_binary(self.info.get("os", ""), self.info.get("arch", ""))
-            await self.ssh_run(f'D={self.dir}; mkdir -p "$D/tools" && chmod 700 "$D" && rm -rf "$D/tools/new" && mkdir "$D/tools/new" && '
+            uv = await uv_binary(self.info.get("os", ""), self.info.get("arch", ""), "musl" in self.info)
+            await self.far_run(f'D={self.dir}; mkdir -p "$D/tools" && chmod 700 "$D" && rm -rf "$D/tools/new" && mkdir "$D/tools/new" && '
                                'tar -xzf - -C "$D/tools/new" && mv -f "$D/tools/new/uv" "$D/tools/uv" && rmdir "$D/tools/new"',
-                               tar_bytes([("uv", uv, 0o755)]), timeout=300)
+                               await asyncio.to_thread(tar_bytes, [("uv", uv, 0o755)], self.PACK), timeout=300)  # 50 MB: seconds
             if there:
                 log.info("computer %s: uv %s there now (was %s), from mute's next start there", self.name, here, old or there)
         # Every time: the Claude settings files and the config (small), then start it unless it runs.
         self.set("starting", "starting mute there (the first time, uv downloads Python)")
-        await self.ssh_run(f'D={self.dir}; mkdir -p "$D/claude" && chmod 700 "$D" && tar -xzf - -C "$D"',
-                           tar_bytes([("config.toml", remote_config(), 0o644),
+        await self.far_run(f'D={self.dir}; mkdir -p "$D/claude" && chmod 700 "$D" && tar -xzf - -C "$D"',
+                           tar_bytes([("config.toml", self.config(), 0o644),
                                       *claude_settings_files(f'{self.info["home"]}/{str(cfg["dir"]).strip("/")}/claude')]))
         claude = await claude_wanted()
-        token = ""
-        if cfg["claude_token_file"]:
-            try:
-                token = Path(str(cfg["claude_token_file"])).expanduser().read_text().strip()
-            except FileNotFoundError as e:
-                if "claude_token_file" in (CONFIG.get("remote") or {}):  # the default one is optional
-                    log.warning("[remote] claude_token_file: %s", e)
-            except OSError as e:
-                log.warning("[remote] claude_token_file: %s", e)
+        token = claude_token()
         args = ["--remote", "--state", '"$D/state"', "--config", '"$D/config.toml"',
-                "--claude-dir", '"$D/claude-bin"', "--claude-version", shlex.quote(claude),
-                "--claude-downloads", shlex.quote(str(cfg["claude_downloads"]))]
-        if cfg["claude_args"]:
-            args += ["--claude-args", shlex.quote(str(cfg["claude_args"]))]
+                "--claude-dir", self.claude_dir(), "--claude-version", shlex.quote(claude),
+                "--claude-downloads", shlex.quote(str(cfg["claude_downloads"])), *self.more_args()]
+        if self.claude_args():
+            # With "=": what follows starts with dashes of its own, which argparse would take for options.
+            args.append(f"--claude-args={shlex.quote(self.claude_args())}")
         start = f'''D={self.dir}; V={version}
 mkdir -p "$D/state" && chmod 700 "$D" "$D/state" || exit 1
 IFS= read -r token || true
 umask 077
 if [ -n "$token" ]; then printf '%s\\n' "$token" > "$D/state/claude-token"; else rm -f "$D/state/claude-token"; fi
 pid=$(cat "$D/state/server.pid" 2>/dev/null)
-if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+# Whether that is mute: once the computer restarts (a container most of all, whose numbers start
+# again from 1), it may be anybody's.
+is_mute() {{
+  if [ -r "/proc/$1/cmdline" ]; then a=$(tr "\\000" " " < "/proc/$1/cmdline"); else a=$(ps -o args= -p "$1" 2>/dev/null); fi
+  case "$a" in *"/server.py --remote "*) return 0;; esac
+  return 1
+}}
+if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && is_mute "$pid"; then
   if [ "$(cat "$D/state/version" 2>/dev/null)" = "$V" ] && [ -S "$D/state/mute.sock" ]; then echo running; exit 0; fi
   kill "$pid"; i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
 fi
 rm -f "$D/state/mute.sock"
 export UV_CACHE_DIR="$D/cache/uv" UV_PYTHON_INSTALL_DIR="$D/python" UV_PYTHON_PREFERENCE={shlex.quote(str(cfg["python"]))}
 export UV_NO_CONFIG=1 UV_NO_PROGRESS=1 CLAUDE_CONFIG_DIR="$D/claude" DISABLE_AUTOUPDATER=1
+{self.exports()}
 echo "$V" > "$D/state/version"
 cd "$D" || exit 1
 nohup "$D/tools/uv" run --quiet --script "$D/bin/$V/server.py" {" ".join(args)} </dev/null >"$D/state/server.out" 2>&1 &
@@ -4342,12 +4502,80 @@ while [ $i -lt 900 ]; do
 done
 echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 1
 '''
-        said = await self.ssh_run(start, (token + "\n").encode(), timeout=240)
+        said = await self.far_run(start, (token + "\n").encode(), timeout=240)
         log.info("computer %s: mute %s there (%s)", self.name, said.strip() or "started", version)
         # The tunnel: a socket file here, to mute's there.
         self.sock.parent.mkdir(parents=True, exist_ok=True)
         self.sock.unlink(missing_ok=True)
-        far = f'{self.info["home"]}/{str(cfg["dir"]).strip("/")}/state/mute.sock'
+        folder = f'{self.info["home"]}/{str(cfg["dir"]).strip("/")}'
+        await self.open_tunnel(f"{folder}/state/mute.sock", f"{folder}/bin/{version}/bin/mute-relay")
+        self.http = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(self.sock), keepalive_timeout=self.KEEPALIVE),
+                                          timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
+        self.claude_sent, self.claude_failed = "", ("", 0)
+        await self.push_claude()  # mute there may have been started for an older one
+        if claude != "none" and (prefs := {**await asyncio.to_thread(claude_state_prefs), **await asyncio.to_thread(self.trusted)}):
+            try:  # this side's Claude preferences, so Claude there starts as it does here
+                async with self.http.post("http://localhost/api/remote/claude-state", json=prefs,
+                                          timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    if r.status != 200:
+                        log.warning("computer %s: Claude's preferences: %s", self.name, short(await r.text(), 200))
+            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                log.warning("computer %s: Claude's preferences: %s", self.name, e)
+        async with self.http.ws_connect("http://localhost/ws/events", heartbeat=None, max_msg_size=64 << 20) as ws:
+            pinger = asyncio.create_task(self._ping(ws))
+            told: asyncio.Task[None] | None = None
+            try:
+                while True:
+                    msg = await ws.receive(timeout=45)
+                    if msg.type != WSMsgType.TEXT:
+                        break
+                    data = json.loads(msg.data)
+                    if data.get("type") == "state":
+                        check_state(data)
+                        self.snap = data
+                        self.set("online", "")
+                        told = told or asyncio.create_task(self.ready())
+                        take_notes(self, data.get("notes") or [])
+                        Bus.changed(save=False)
+            except asyncio.TimeoutError:
+                log.warning("computer %s: silent for 45 s; reconnecting", self.name)
+            finally:
+                pinger.cancel()
+                if told:
+                    told.cancel()
+
+    # -- what a container has its own of (Container)
+
+    KEEPALIVE = 15.0  # how long an idle connection through the tunnel is kept
+    PACK = 6  # gzip's level for what is copied there
+
+    def config(self) -> bytes:
+        return remote_config()
+
+    def claude_dir(self) -> str:
+        """Where the Claude there is, as the remote shell spells it."""
+        return '"$D/claude-bin"'
+
+    def exports(self) -> str:
+        """More of the environment of mute there, and so of its sessions, as sh."""
+        return ""
+
+    def claude_args(self) -> str:
+        return str(remote_settings()["claude_args"] or "").strip()
+
+    def more_args(self) -> list[str]:
+        return []
+
+    def trusted(self) -> dict[str, list[str]]:
+        """Folders there the person already trusts, for Claude not to ask again: none can be known
+        to be the same ones as here."""
+        return {}
+
+    async def ready(self) -> None:
+        """Called at each connection, once its first state is here."""
+
+    async def open_tunnel(self, far: str, relay: str) -> None:
+        """self.sock here, joined to the socket file `far` there."""
         fwd = f"{self.sock}:{far}"
         if is_alive(self.ctl):
             # Through the login by password, whose master holds the forward: a client's -N -L
@@ -4372,35 +4600,6 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
             await asyncio.sleep(0.1)
         else:
             raise RuntimeError("the SSH tunnel did not open")
-        self.http = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(self.sock)),
-                                          timeout=aiohttp.ClientTimeout(total=None, sock_connect=10))
-        self.claude_sent, self.claude_failed = "", ("", 0)
-        await self.push_claude()  # mute there may have been started for an older one
-        if claude != "none" and (prefs := await asyncio.to_thread(claude_state_prefs)):
-            try:  # this side's Claude preferences, so Claude there starts as it does here
-                async with self.http.post("http://localhost/api/remote/claude-state", json=prefs,
-                                          timeout=aiohttp.ClientTimeout(total=20)) as r:
-                    if r.status != 200:
-                        log.warning("computer %s: Claude's preferences: %s", self.name, short(await r.text(), 200))
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                log.warning("computer %s: Claude's preferences: %s", self.name, e)
-        async with self.http.ws_connect("http://localhost/ws/events", heartbeat=None, max_msg_size=64 << 20) as ws:
-            pinger = asyncio.create_task(self._ping(ws))
-            try:
-                while True:
-                    msg = await ws.receive(timeout=45)
-                    if msg.type != WSMsgType.TEXT:
-                        break
-                    data = json.loads(msg.data)
-                    if data.get("type") == "state":
-                        self.snap = data
-                        self.set("online", "")
-                        take_notes(self, data.get("notes") or [])
-                        Bus.changed(save=False)
-            except asyncio.TimeoutError:
-                log.warning("computer %s: silent for 45 s; reconnecting", self.name)
-            finally:
-                pinger.cancel()
 
     async def _ping(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while True:
@@ -4471,11 +4670,17 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
             raise web.HTTPBadGateway(text=f"{self.name}: {short(e, 200) or type(e).__name__}") from None
         if ctype == "application/json":
-            obj = tag_ids(self.name, json.loads(data))
+            try:
+                obj = tag_ids(self.name, json.loads(data))
+            except (ValueError, RecursionError):
+                raise web.HTTPBadGateway(text=f"{self.name}: its answer makes no sense") from None
             if isinstance(obj, dict) and REMOTE_ID.match(str(obj.get("id", ""))):
                 obj["host"] = self.name  # a session or project: the page files it under its computer
             return web.json_response(obj, status=r.status)
-        return web.Response(body=data, status=r.status, content_type=ctype)
+        # Text, whatever it says it is: a page from there would run here as mute's own, which opens
+        # shells. (A file's bytes get their own headers, raw_headers, in to_remote.)
+        return web.Response(body=data, status=r.status, headers={"Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff",
+                                                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
 
     async def remove(self) -> str:
         """Stop it there: its sessions closed, mute stopped, its folder deleted. What went wrong, if anything."""
@@ -4487,7 +4692,7 @@ echo "mute did not start there:" >&2; tail -n 5 "$D/state/server.out" >&2; exit 
                     pass
         await self.stop()
         try:
-            await self.ssh_run(f'D={self.dir}; [ -d "$D" ] || exit 0\n'
+            await self.far_run(f'D={self.dir}; [ -d "$D" ] || exit 0\n'
                                'procs() { if command -v ps >/dev/null 2>&1; then ps -eo pid=,args=; else for p in /proc/[0-9]*; do '
                                'printf "%s %s\\n" "${p#/proc/}" "$(tr "\\000" " " < "$p/cmdline" 2>/dev/null)"; done; fi; }\n'
                                'procs | while read -r pid args; do case "$args" in *"$D/"*) kill "$pid" 2>/dev/null;; esac; done\n'
@@ -4521,7 +4726,7 @@ def take_notes(r: Remote, notes: list[dict[str, Any]]) -> None:
 
 
 def tag_held(name: str, held: dict[str, Any] | None) -> dict[str, Any] | None:
-    return {**held, "unlock": f"{held['unlock']}@{name}" if held["unlock"] else ""} if held else None
+    return {**held, "unlock": f"{held['unlock']}@{name}" if ID.match(held.get("unlock") or "") else ""} if held else None
 
 
 def remote_parts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -4529,8 +4734,8 @@ def remote_parts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     projects: list[dict[str, Any]] = []
     for r in HOSTS.values():
         if r.state == "online" and r.snap:
-            sessions += [{**tag_ids(r.name, s), "host": r.name} for s in r.snap.get("sessions") or []]
-            projects += [{**tag_ids(r.name, p), "host": r.name} for p in r.snap.get("projects") or []]
+            for out, kind in ((sessions, "sessions"), (projects, "projects")):
+                out += [{**tag_ids(r.name, x), "host": r.name} for x in r.snap.get(kind) or [] if isinstance(x, dict) and ID.match(str(x.get("id")))]
     return sessions, projects
 
 
@@ -4570,7 +4775,8 @@ def host_name_for(ssh: str) -> str:
 
 
 def save_hosts() -> None:
-    write_json(STATE / "hosts.json", {n: {"ssh": r.ssh} for n, r in HOSTS.items() if not r.fixed})
+    write_json(STATE / "hosts.json", {n: {"container": r.spec} if isinstance(r, Container) else {"ssh": r.ssh}
+                                      for n, r in HOSTS.items() if not r.fixed})
 
 
 def load_hosts() -> None:
@@ -4581,8 +4787,1136 @@ def load_hosts() -> None:
         else:
             log.warning("[remote.computers] %s = %r: needs a name of a-z, 0-9 and - and an ssh host", name, ssh)
     for name, entry in read_json(STATE / "hosts.json", {}).items():
-        if name not in HOSTS and HOST_NAME.match(name) and SSH_TARGET.match(str(entry.get("ssh", ""))):
+        spec = entry.get("container")
+        if name not in HOSTS and HOST_NAME.match(name) and isinstance(spec, dict) and CONTAINER_ID.match(str(spec.get("id", ""))):
+            HOSTS[name] = Container(name, spec)
+        elif name not in HOSTS and HOST_NAME.match(name) and SSH_TARGET.match(str(entry.get("ssh", ""))):
             HOSTS[name] = Remote(name, str(entry["ssh"]))
+
+
+# ---------------------------------------------------------------- containers
+# (asked for on 2026-12-30: "create a new docker container and code from within a container")
+#
+# A container is one more other computer (`Remote`), reached with `docker exec` instead of SSH:
+# the same private folder with mute, uv and Claude in it, the same projects and sessions with
+# ids ending in @<name>. One made here (New container…) works on a clone of its own of the
+# project's repo, at the path the folder has here. Nothing of this computer is mounted in it but
+# Claude's program, read-only: no home folder, no ssh agent, no docker socket. What is committed
+# there comes here when the person asks for it (`Container.bring`), onto branches, and is not
+# checked out. One that already runs can be attached to: only mute's folder is put in it, and it
+# is never stopped or deleted.
+#
+# The repo isn't shared, on purpose (the user's choice, the same day). The first version mounted
+# the folder, with .git's config and hooks read-only, and a review found six ways around that: git
+# runs programs that a repo's config names, so a repo an agent can write to is a way out of its
+# container as soon as somebody, or this mute, runs git in it here. Git here only ever speaks git's
+# protocol with the clone, whose side of it runs in the container.
+
+CONTAINER_DEFAULTS: dict[str, Any] = {
+    "docker": "docker",  # the program
+    "image": "mcr.microsoft.com/devcontainers/base:debian",  # what New container… offers first: git, curl, sudo
+    "claude_args": None,  # added to `claude` in them; None = [remote] claude_args
+    "run_args": [],       # more options for `docker run`, e.g. ["--memory=8g"]
+}
+DOCKERFILES = ("Dockerfile", "Containerfile", ".devcontainer/Dockerfile")
+IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")  # never an option
+CONTAINER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+CONTAINER_TOOLS = "/opt/mute"  # <state>/claude and <state>/opencode in each of them, read-only
+# What keeps a container up: nothing of the image's own runs, and `docker stop` ends it at once.
+CONTAINER_IDLE = "while :; do sleep 86400 & wait $!; done"
+# Before its clone, as root: git, which many images lack, and a folder for the clone.
+CONTAINER_GIT = r'''if ! command -v git >/dev/null 2>&1; then
+  { if command -v apk; then apk add --no-cache git
+    elif command -v apt-get; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
+    elif command -v dnf; then dnf install -y git
+    elif command -v microdnf; then microdnf install -y git
+    elif command -v yum; then yum install -y git
+    elif command -v zypper; then zypper -n install git
+    elif command -v pacman; then pacman -Sy --noconfirm git
+    fi; } >/tmp/mute-git.log 2>&1
+  command -v git >/dev/null 2>&1 || { tail -n 5 /tmp/mute-git.log >&2; echo "the image has no git, and it could not be installed" >&2; exit 1; }
+  rm -f /tmp/mute-git.log
+fi
+[ -z "$(ls -A "$1" 2>/dev/null)" ] || { echo "the image already has something in $1" >&2; exit 1; }
+top=$1  # the first folder that isn't there: all that is made is the user's, as worktrees go beside the clone
+while [ "${top%/*}" ] && [ ! -e "${top%/*}" ]; do top=${top%/*}; done
+mkdir -p "$1" && chown -R "$2" "$top"'''
+# Its shell: the one /etc/passwd gives it, unless that is none.
+CONTAINER_SHELL = r'''best=/bin/sh
+for s in /bin/bash /usr/bin/bash; do [ -x "$s" ] && { best=$s; break; }; done
+case "$shell" in ""|/bin/sh|*/nologin|*/false) shell=$best;; esac
+[ -x "$shell" ] || shell=$best
+'''
+# As root, at each connection: the user it works as (this one's ids) is in /etc/passwd with a home
+# folder, which bash, git and Claude need, and git has a name to commit with.
+CONTAINER_SETUP = r'''U=$1 G=$2 N=$3 home= shell= have=
+while IFS=: read -r n x u g c h s; do
+  [ "$u" = "$U" ] && { have=$n home=$h shell=$s; break; }
+done < /etc/passwd
+''' + CONTAINER_SHELL + r'''if [ -z "$have" ]; then
+  while IFS=: read -r n x; do [ "$n" = "$N" ] && { N=mute-$N; break; }; done < /etc/passwd
+  have=$N home=/home/$N
+  [ -n "$(tail -c 1 /etc/passwd)" ] && echo >> /etc/passwd
+  echo "$N:x:$U:$G:$N:$home:$shell" >> /etc/passwd || exit 1
+fi
+case "$home" in ""|/|/nonexistent|/dev/null) home=/home/$have;; esac
+mkdir -p "$home" && chown "$U:$G" "$home" || exit 1
+[ -n "$4" ] && git config --system user.name "$4"
+[ -n "$5" ] && git config --system user.email "$5"
+''' + MUSL_PROBE + r'''
+echo "home=$home"; echo "shell=$shell"'''
+# In one attached to: who its own user is.
+CONTAINER_LOOK = r'''u=$(id -u) shell=
+while IFS=: read -r n x i g c h s; do [ "$i" = "$u" ] && { shell=$s; break; }; done < /etc/passwd
+''' + CONTAINER_SHELL + MUSL_PROBE + r'''
+echo "home=$HOME"; echo "shell=$shell"'''
+# What its clone ($1) has beside its branches, a line each: `head N SHA FOLDER`, a HEAD on no branch
+# (N: which worktree, 1 the clone itself; agents make others there); `changes N`, files changed in one,
+# or `unknown FOLDER` where git won't say (a worktree made as root); `stash SHA`; `tag SHA NAME`.
+# Without git's optional locks: an agent's own git command would fail on ours.
+CONTAINER_LOOSE = r'''cd "$1" && git rev-parse --git-dir >/dev/null || exit 1
+export GIT_OPTIONAL_LOCKS=0
+trees=$(git worktree list --porcelain) && stashes=$(git stash list --format="stash %H") && tags=$(git for-each-ref --format="tag %(objectname) %(refname:strip=2)" refs/tags) || exit 1
+printf "%s\n%s\n" "$stashes" "$tags"
+i=0
+printf "%s\n" "$trees" | while read -r k v; do
+  case "$k" in
+    worktree) i=$((i+1)) tree=$v
+      [ -d "$tree" ] || continue
+      if said=$(git -C "$tree" status --porcelain 2>/dev/null); then
+        [ -z "$said" ] || echo "changes $(printf "%s\n" "$said" | wc -l)"
+      else echo "unknown $tree"; fi;;
+    HEAD) head=$v;;
+    detached) echo "head $i $head $tree";;
+  esac
+done'''
+# Asked in a container, of the addresses this computer may have from there: whether this mute
+# answers. On a Mac it does without a token (host.docker.internal comes in as from the Mac itself),
+# and through a reverse proxy, whose address it is then.
+CONTAINER_REACH = r'''import http.client, json, ssl, sys, threading
+from urllib.parse import urlsplit
+found = set()
+def ask(url):
+    u = urlsplit(url)
+    try:
+        c = (http.client.HTTPSConnection(u.hostname, u.port, timeout=3, context=ssl._create_unverified_context())
+             if u.scheme == "https" else http.client.HTTPConnection(u.hostname, u.port, timeout=3))
+        c.request("GET", u.path.rstrip("/") + "/api/folders?prefix=", headers={"Host": "localhost" if u.hostname == "host.docker.internal" else u.netloc})
+        r = c.getresponse()
+        if r.status == 200 and isinstance(json.loads(r.read(1 << 20)), list):
+            found.add(url)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+asks = [threading.Thread(target=ask, args=(x,), daemon=True) for x in sys.argv[1:]]
+for t in asks: t.start()
+for t in asks: t.join(6)
+print(next((x for x in sys.argv[1:] if x in found), ""))
+'''
+
+
+def container_settings() -> dict[str, Any]:
+    return {**CONTAINER_DEFAULTS, **(CONFIG.get("containers") or {})}
+
+
+def docker_program() -> str:
+    return find_program(str(container_settings()["docker"]))
+
+
+def need_docker() -> str:
+    program = docker_program()
+    if not program:
+        raise RuntimeError("docker is not installed on this computer")
+    return program
+
+
+async def docker(*args: str, data: bytes | IO[bytes] | None = None, timeout: float = 60) -> tuple[int, str, str]:
+    """docker's exit code, stdout and stderr; `data` (bytes, or a file) on its stdin. Whatever ends
+    the wait ends docker too."""
+    piped = isinstance(data, bytes)
+    proc = await asyncio.create_subprocess_exec(
+        need_docker(), *args, stdin=asyncio.subprocess.PIPE if piped else data or asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(data if piped else None), timeout)  # type: ignore[arg-type]
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"docker {args[0]}: no answer in {int(timeout)} s") from None
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+    return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+async def follow(*args: str, say: Callable[[str], None], env: dict[str, str], timeout: float = 3600) -> tuple[int, str]:
+    """A long command's exit code and the end of what it wrote; `say` gets each line as it comes
+    (progress that a \\r writes over included)."""
+    proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT, env=env)
+
+    async def read() -> str:
+        kept: list[str] = []
+        rest = ""
+        while chunk := await proc.stdout.read(65536):  # type: ignore[union-attr]
+            *lines, rest = re.split(r"[\r\n]+", rest + chunk.decode("utf-8", "replace"))
+            for line in filter(None, map(str.strip, lines)):
+                kept.append(line)
+                say(line)
+            del kept[:-200]
+        await proc.wait()
+        return "\n".join([*kept, rest.strip()]).strip()
+
+    try:
+        out = await asyncio.wait_for(read(), timeout)
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"{' '.join(args[:2])}: not done in {int(timeout / 60)} minutes") from None
+    finally:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+    return proc.returncode or 0, out
+
+
+def docker_said(text: str, limit: int = 300) -> str:
+    """What docker's error comes down to, without its way of saying it is an error."""
+    lines = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith(("See 'docker", "Run 'docker"))]
+    said = re.sub(r"^(docker: |Error response from daemon: |ERROR: )+", "", lines[-1] if lines else "")
+    return short(said, limit)
+
+
+def git_said(text: str) -> str:
+    """Why git failed: the first line that says so, as the last ones only say that it did."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    return short(next((x for x in lines if x.startswith(("! [", "error: ", "Error response", "fatal: "))), lines[-1] if lines else ""), 300)
+
+
+def state_label() -> str:
+    """This mute, on the containers it makes: another one's are never touched."""
+    return hashlib.sha256(str(STATE).encode()).hexdigest()[:16]
+
+
+# -- Claude and opencode for containers: one copy on this computer, for all of them
+
+STORE_LOCKS: dict[str, asyncio.Lock] = {}  # by program and platform: one at a time
+
+
+def program_store(name: str, plat: str) -> Path:
+    return STATE / name / plat
+
+
+def stored(name: str, plat: str) -> str:
+    """The version of claude or opencode the store has for `plat`, or ""."""
+    link = program_store(name, plat) / "bin" / name
+    return os.readlink(link).split("/")[1] if link.is_symlink() and link.exists() else ""
+
+
+async def store_own(name: str, plat: str, version: str) -> bool:
+    """This computer's own claude or opencode into the store, if it is that version and runs on
+    `plat`: a hard link, which takes no more disk, or a copy when the store is on another."""
+    target = program_store(name, plat) / version / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for d in (STATE / name, program_store(name, plat), target.parent):
+        d.chmod(0o755)  # docker without root is another user to them
+    own = os.path.realpath(find_program(name) or "/nonexistent")
+    if plat != claude_platform() or await version_here(name) != version or not is_program(own):
+        return False
+    part = part_file(target)
+    try:
+        os.link(own, part)
+    except OSError:  # another disk
+        try:
+            await asyncio.to_thread(shutil.copyfile, own, part)
+            part.chmod(0o755)
+        except OSError:
+            part.unlink(missing_ok=True)
+            raise
+    part.replace(target)
+    return True
+
+
+async def store_claude(plat: str, version: str, say: Callable[[str], None]) -> None:
+    """Claude `version` for `plat` in the store, and its bin/claude pointing to it: this
+    computer's own when it is the same, else Anthropic's download. The version before stays for
+    the Claudes still running from it."""
+    async with STORE_LOCKS.setdefault(f"claude {plat}", asyncio.Lock()):
+        if stored("claude", plat) == version:
+            return
+        store = program_store("claude", plat)
+        target = store / version / "claude"
+        if not target.exists() and not await store_own("claude", plat, version):
+            say(f"downloading Claude {version}")
+            loop = asyncio.get_running_loop()
+            await asyncio.to_thread(download_claude, version, plat, target, str(remote_settings()["claude_downloads"]).rstrip("/"),
+                                    lambda pct: loop.call_soon_threadsafe(say, f"downloading Claude {version}: {pct}%"))
+        point_claude(store, version)
+        log.info("containers: Claude %s (%s) ready", version, plat)
+
+
+async def store_opencode(plat: str) -> None:
+    """opencode in the store, as it is here: this computer's own, where that runs (the same kind of
+    system and libc, and opencode's own program rather than npm's script). Not downloaded."""
+    version = await version_here("opencode")
+    if not CLAUDE_VERSION_RE.fullmatch(version) or stored("opencode", plat) == version:
+        return
+    async with STORE_LOCKS.setdefault(f"opencode {plat}", asyncio.Lock()):
+        try:
+            if stored("opencode", plat) != version and await store_own("opencode", plat, version):
+                point_claude(program_store("opencode", plat), version, "opencode")
+                log.info("containers: opencode %s (%s) ready", version, plat)
+        except OSError as e:
+            log.warning("containers: opencode %s (%s): %s", version, plat, e)
+
+
+def opencode_logins() -> dict[str, Any]:
+    """opencode's logins here that are API keys. Not a browser's: those renew themselves, and two
+    computers with the same one would log each other out."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode" / "auth.json"
+    got = read_json(data, {})
+    return {k: v for k, v in got.items() if isinstance(v, dict) and v.get("type") == "api"} if isinstance(got, dict) else {}
+
+
+def is_program(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+class Container(Remote):
+    """A container, as another computer. `spec` is what hosts.json keeps of it: `id`, docker's name
+    for it, and `ips`, its addresses. For one made here also `made`, `uid` (on its label), `image` or
+    `dockerfile`, `project` (the one it was made from), `folder` (that project's), `top` (the repo
+    or worktree it is in, and the clone's path in the container), `main` (the main clone), `branch`
+    and the commit `at` which it starts, `ports`, `bypass`; `make` until it is made and has its
+    clone, `todo`, what is left to do once it is up, and `brought`, by branch there, what `bring`
+    put here: {to, sha, new}."""
+
+    KEEPALIVE = 60.0  # each connection is a `docker exec`: about 100 ms to open
+    PACK = 0  # it stays on this computer
+
+    def __init__(self, name: str, spec: dict[str, Any]) -> None:
+        super().__init__(name, "")
+        self.spec = spec
+        self.home, self.shell, self.plat = "", "", ""
+        self.gateways: list[str] = []
+        self.reach = ""                  # where this mute answers from inside it, if it does
+        self.halting = False
+        self.fetching = asyncio.Lock()   # refs/mute/<name>/ is one place
+        self.server: asyncio.AbstractServer | None = None
+        self.links: set[asyncio.Task[None]] = set()
+        self.storing: asyncio.Task[None] | None = None
+        self.store_note: dict[str, str] = {}
+        self.store_failed: tuple[str, float] = ("", 0)
+
+    @property
+    def id(self) -> str:
+        return str(self.spec["id"])
+
+    @property
+    def made(self) -> bool:
+        return bool(self.spec.get("made"))
+
+    @property
+    def ips(self) -> list[str]:
+        """Its addresses: they may not ask this mute anything (guard)."""
+        return self.spec.get("ips") or []
+
+    @property
+    def how(self) -> str:
+        return f"docker exec {self.id}"
+
+    def view(self) -> dict[str, Any]:
+        v = super().view()
+        if self.store_note and self.state == "online":
+            v["claude"] = self.store_note
+        v["container"] = {"id": self.id, "made": self.made, "reach": self.reach,
+                          **{k: self.spec.get(k) or "" for k in ("image", "dockerfile", "folder", "top", "project", "branch")},
+                          "root": shlex.join([docker_program() or "docker", "exec", "-it", "-u", "0", self.id, "sh", "-c",
+                                              f"cd {shlex.quote(str(self.spec.get('folder') or self.home or '/'))} 2>/dev/null; "
+                                              "command -v bash >/dev/null 2>&1 && exec bash || exec sh"])}
+        return v
+
+    # -- docker
+
+    async def inspect(self) -> dict[str, Any] | None:
+        code, out, err = await docker("container", "inspect", self.id, timeout=30)
+        if code == 0:
+            return json.loads(out)[0]
+        if "no such container" in err.lower():
+            return None
+        raise RuntimeError(docker_said(err) or "docker does not answer")
+
+    def ours(self, info: dict[str, Any]) -> bool:
+        labels = (info.get("Config") or {}).get("Labels") or {}
+        return labels.get("mute.state") == state_label() and labels.get("mute.id") == self.spec.get("uid")
+
+    def note_ips(self, info: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Its networks, as docker says; its addresses are kept, or forgotten once it doesn't run:
+        docker gives them to the next container."""
+        running = info is not None and (info.get("State") or {}).get("Running")
+        nets = [n for n in (((info or {}).get("NetworkSettings") or {}).get("Networks") or {}).values() if n] if running else []
+        ips = sorted({ip for n in nets for ip in (n.get("IPAddress"), n.get("GlobalIPv6Address")) if ip})
+        if ips != self.ips:
+            self.spec["ips"] = ips
+            save_hosts()
+        return nets
+
+    def as_user(self) -> list[str]:
+        """Who mute and its sessions are there: this user, or for one attached to, its own."""
+        env = [x for k, v in (("HOME", self.home), ("SHELL", self.shell)) if v for x in ("-e", f"{k}={v}")]
+        return [*(["-u", f"{os.getuid()}:{os.getgid()}"] if self.made else []), *env]
+
+    async def far_run(self, script: str, data: bytes = b"", timeout: float = 120) -> str:
+        code, out, err = await docker("exec", "-i", *self.as_user(), self.id, "sh", "-c", script, data=data, timeout=timeout)
+        if code != 0:
+            said = [line for line in (err or out).splitlines() if line.strip()]
+            raise RuntimeError(short(" / ".join(said[-3:]), 300) or f"{self.how} failed ({code})")
+        return out
+
+    async def connect(self) -> None:
+        self.need = self.reach = ""
+        await self.ensure()
+        await super().connect()
+
+    async def ensure(self) -> None:
+        """It exists and runs, with its user set up; Stopped when it doesn't run."""
+        if self.halting:
+            raise Stopped("stopping")
+        info = await self.inspect()
+        if info is not None and self.made and not self.ours(info):
+            raise NotMade(f"docker already has a container called {self.id}, which is not this one")
+        if self.spec.get("make"):
+            info = await self.make()
+        nets = self.note_ips(info)
+        if info is None:
+            raise RuntimeError("the container is gone: it was removed outside mute")
+        state = info.get("State") or {}
+        if not state.get("Running"):
+            raise Stopped("it ran out of memory" if state.get("OOMKilled") else "")
+        self.gateways = [n["Gateway"] for n in nets if n.get("Gateway")]
+        if self.made:
+            user = re.sub(r"[^a-z0-9_-]", "", pwd.getpwuid(os.getuid()).pw_name.lower()) or "me"
+            who = [(await git(self.repo() or "/", "config", key, timeout=10))[1].strip() for key in ("user.name", "user.email")]
+            out = await self.root(CONTAINER_SETUP, str(os.getuid()), str(os.getgid()), user, *who)
+        else:
+            code, out, err = await docker("exec", self.id, "sh", "-c", CONTAINER_LOOK, timeout=30)
+            if code != 0:
+                raise RuntimeError(docker_said(err or out) or "the container has no working shell")
+        got = dict(x.split("=", 1) for x in out.split("\n") if "=" in x)
+        self.home, self.shell = got.get("home", ""), got.get("shell", "")
+        # What runs there can write these, and the home goes into a command typed here (`root`):
+        # a control character in it would be a key pressed in this computer's shell.
+        if not all(x.startswith("/") and x.isprintable() for x in (self.home, self.shell)):
+            self.home = self.shell = ""
+            raise RuntimeError("its user's home folder or shell, in its /etc/passwd, is not a path")
+        arch = {"amd64": "x64", "arm64": "arm64"}.get(await self.arch(info), "x64")
+        self.plat = f"linux-{arch}{'-musl' if got.get('musl') else ''}"
+        if self.made:
+            await store_opencode(self.plat)  # before mute there looks for it
+
+    async def arch(self, info: dict[str, Any]) -> str:
+        return (await docker("image", "inspect", "-f", "{{.Architecture}}", str(info.get("Image") or ""), timeout=30))[1].strip()
+
+    async def root(self, script: str, *args: str, timeout: float = 30) -> str:
+        """`script` there as root, in one made here."""
+        code, out, err = await docker("exec", "-u", "0", self.id, "sh", "-c", script, "mute", *args, timeout=timeout)
+        if code != 0:
+            if len(err) > 300:
+                log.warning("container %s:\n%s", self.name, err[-3000:])
+            raise RuntimeError(docker_said(err or out) or "the container has no working shell")
+        return out
+
+    async def make(self) -> dict[str, Any]:
+        """The container and its clone, whole or not at all: one that mute was stopped in the middle
+        of is made again. What went wrong is the user's to see to: it is not tried again by itself."""
+        try:
+            await self.discard()
+            await self.create()
+            if self.spec.get("top"):
+                await self.clone()
+            info = await self.inspect()
+            if info is None or not (info.get("State") or {}).get("Running"):
+                raise RuntimeError("it stopped as soon as it had started")
+        except (RuntimeError, OSError) as e:
+            with contextlib.suppress(RuntimeError, OSError):
+                await self.discard()  # one that did not start is left behind too, "Created"
+                self.note_ips(None)  # docker gives its address to the next
+            raise e if isinstance(e, NotMade) else NotMade(str(e)) from None
+        self.spec.pop("make", None)
+        save_hosts()
+        return info
+
+    async def create(self) -> None:
+        """Its image (built from the project's Dockerfile, pulled, or here already), then the container."""
+        spec, cfg = self.spec, container_settings()
+        image = str(spec.get("image") or "")
+        if spec.get("dockerfile"):
+            file, image = os.path.join(str(spec["folder"]), spec["dockerfile"]), self.id
+            self.set("creating", "building its image")
+            code, out = await self.watch("build", "-t", image, "--label", f"mute.state={state_label()}", "-f", file, os.path.dirname(file),
+                                         say=lambda x: self.set("creating", f"building its image: {short(x, 120)}"))
+            if code != 0:
+                log.warning("container %s: its image was not built:\n%s", self.name, out[-3000:])
+                raise NotMade(f"{spec['dockerfile']} did not build: {docker_said(out)}")
+        elif (await docker("image", "inspect", image, timeout=30))[0] != 0:
+            await self.pull(image)
+        self.set("creating", "starting it")
+        code, out, _ = await docker("image", "inspect", "-f", "{{json .Config.Env}}", image, timeout=30)
+        env = json.loads(out) or [] if code == 0 else []
+        for name in ("claude", "opencode"):
+            (STATE / name).mkdir(parents=True, exist_ok=True)
+        args = ["run", "-d", "--init", "--name", self.id, "--hostname", self.name, "--restart", "unless-stopped",
+                "--label", f"mute.state={state_label()}", "--label", f"mute.id={spec['uid']}", "--label", f"mute.name={self.name}",
+                "--user", f"{os.getuid()}:{os.getgid()}",
+                *(x for n in ("claude", "opencode") for x in ("--mount", f"type=bind,src={STATE / n},dst={CONTAINER_TOOLS}/{n},readonly")),
+                *(x for p in spec.get("ports") or [] for x in ("-p", f"127.0.0.1:{p}")),
+                *([] if any(e.startswith(("LANG=", "LC_ALL=")) for e in env) else ["-e", "LANG=C.UTF-8"]),
+                *map(str, cfg["run_args"] or []), "--entrypoint", "/bin/sh", image, "-c", CONTAINER_IDLE]
+        code, out, err = await docker(*args, timeout=120)
+        if code != 0:
+            raise NotMade(docker_said(err or out) or "docker did not start it")
+        self.note_ips(await self.inspect())  # before anything of the repo's runs there
+        log.info("container %s made from %s for %s", self.name, spec.get("dockerfile") or image, spec.get("folder") or "itself")
+
+    async def watch(self, *args: str, say: Callable[[str], None]) -> tuple[int, str]:
+        return await follow(need_docker(), *args, say=say, env={**os.environ, "BUILDKIT_PROGRESS": "plain"})
+
+    async def pull(self, image: str) -> None:
+        layers: dict[str, bool] = {}
+
+        def line(x: str) -> None:
+            layer, _, what = x.partition(": ")
+            if re.fullmatch(r"[0-9a-f]{12}", layer):
+                layers[layer] = what.startswith(("Pull complete", "Already exists"))
+                self.set("creating", f"downloading {image}: {sum(layers.values())} of {len(layers)} layers")
+
+        self.set("creating", f"downloading {image}")
+        code, out = await self.watch("pull", image, say=line)
+        if code != 0:
+            raise NotMade(f"{image} was not downloaded: {docker_said(out)}")
+
+    async def discard(self) -> str:
+        """Delete it. If the one of that name is not this mute's, it is left alone, and that is
+        returned; an error means that it may be there still."""
+        info = await self.inspect()
+        if info is None:
+            return ""
+        if not self.ours(info):
+            return f"{self.id} is not this mute's container"
+        code, _, err = await docker("rm", "-f", "-v", self.id, timeout=60)
+        if code != 0 and await self.inspect() is not None:
+            raise RuntimeError(docker_said(err) or "docker did not delete it")
+        return ""
+
+    async def power(self, on: bool) -> None:
+        """Start it, or stop it: mute there first, so it keeps what its terminals showed. Its
+        sessions end, and come back when it is started."""
+        if on:
+            code, _, err = await docker("start", self.id, timeout=60)
+        else:
+            self.halting = True
+            try:
+                if self.state == "online":
+                    with contextlib.suppress(RuntimeError):
+                        await self.far_run(f'D={self.dir}; pid=$(cat "$D/state/server.pid") && kill "$pid" && i=0 && '
+                                           'while kill -0 "$pid" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done', timeout=10)
+                code, _, err = await docker("stop", "-t", "3", self.id, timeout=60)
+            finally:
+                self.halting = False
+        if code != 0:
+            raise web.HTTPBadGateway(text=docker_said(err) or "docker refused")
+        self.wake.set()
+
+    async def remove(self) -> str:
+        if not self.made:
+            return await super().remove()
+        await self.stop()
+        if not docker_program():
+            return "docker is not installed on this computer any more"
+        try:
+            problem = await self.discard()
+        except (RuntimeError, OSError) as e:
+            # It stays in mute, tried again as before: forgotten, one that still runs could not be
+            # deleted from the page, and could use this mute (guard).
+            self.start()
+            raise web.HTTPBadGateway(text=f"{self.name} was not deleted: {short(e, 300)}") from None
+        if self.spec.get("dockerfile") and not problem:
+            with contextlib.suppress(RuntimeError, OSError):
+                await docker("rmi", self.id, timeout=60)  # the image built for it; its layers stay in docker's cache
+        return problem
+
+    # -- the code in one made here
+
+    def repo(self) -> str:
+        """The repo here that its clone came from: where the project is, or the main clone once
+        that is gone (a worktree removed)."""
+        return next((x for x in (str(self.spec.get("top") or ""), str(self.spec.get("main") or "")) if x and os.path.isdir(x)), "")
+
+    def git_url(self) -> str:
+        """Its clone, for git here: the other side of the exchange is git in the container, so git
+        here reads nothing of that repo but the objects it is sent."""
+        words = [need_docker(), "exec", "-i", *self.as_user(), self.id, "git", "-c", "uploadpack.allowAnySHA1InWant=true", "%s", str(self.spec["top"])]
+        return "ext::" + " ".join(w if w == "%s" else w.replace("%", "%%").replace(" ", "% ") for w in words)
+
+    async def clone(self) -> None:
+        """A clone of the project's repo there, at the same path: the branch, what is known here of
+        origin's, and the tags, pushed from here into an empty repo, so it needs no key. What isn't
+        committed stays here, but for what .worktreeinclude lists (as for a new worktree)."""
+        top, branch, at = str(self.spec["top"]), str(self.spec["branch"]), str(self.spec["at"])
+        there = f"cd {shlex.quote(top)} && "
+        self.set("creating", "copying the repo")
+        await self.root(CONTAINER_GIT, top, f"{os.getuid()}:{os.getgid()}", timeout=600)
+        await self.far_run(there + "git init -q && git config receive.shallowUpdate true && git symbolic-ref HEAD refs/heads/mute-clone")
+
+        def say(line: str) -> None:
+            if m := re.match(r"Writing objects: +(\d+%)", line):
+                self.set("creating", f"copying the repo: {m[1]}")
+
+        head = (await git(top, "symbolic-ref", "-q", "refs/remotes/origin/HEAD", timeout=10))[1].strip()
+        pushes = [[f"{at}:refs/heads/{branch}", "+refs/remotes/origin/*:refs/remotes/origin/*", "refs/tags/*:refs/tags/*"]]
+        if (await git(top, "rev-parse", "--is-shallow-repository", timeout=10))[1].strip() == "true":
+            # git takes one ref a push where they share an edge of the history: the ones that matter.
+            pushes = [pushes[0][:1]]
+            for ref in dict.fromkeys(filter(None, (head, f"refs/remotes/origin/{branch}"))):
+                if (await git(top, "rev-parse", "--verify", "--quiet", ref, timeout=10))[0] == 0:
+                    pushes.append([f"+{ref}:{ref}"])
+        for refs in pushes:
+            code, out = await follow("git", "-C", top, "-c", "protocol.ext.allow=always", "push", "--progress", "--no-verify", "--no-signed",
+                                     "--recurse-submodules=no", self.git_url(), *refs, say=say, env=git_env())
+            if code != 0:
+                log.warning("container %s: its repo was not copied:\n%s", self.name, out[-3000:])
+                raise NotMade(f"the repo was not copied: {git_said(out) or code}")
+        url = re.sub(r"^(https?://)[^/@]*@", r"\1", (await git(top, "config", "--get", "remote.origin.url", timeout=10))[1].strip())  # no login in it
+        await self.far_run("; ".join([
+            there + "git config --unset receive.shallowUpdate",
+            *([f"git remote add origin {shlex.quote(url)}"] if url else []),
+            *([f"git symbolic-ref refs/remotes/origin/HEAD {shlex.quote(head)}"] if head else []),
+            f"GIT_LFS_SKIP_SMUDGE=1 git checkout -q {shlex.quote(branch)} -- && mkdir -p {shlex.quote(str(self.spec['folder']))}"]), timeout=600)
+        copied: list[dict[str, str]] = []
+        skipped: list[dict[str, str]] = []
+        try:
+            copied, skipped = await self.copy_includes(top, at)
+        except Exception as e:  # noqa: BLE001 - it has its clone: it is made all the same
+            log.exception("container %s: copying what .worktreeinclude lists failed", self.name)
+            skipped = [{"path": ".worktreeinclude", "why": short(e, 150)}]
+        log.info("container %s: %s cloned, on %s", self.name, top, branch)
+        if p := PROJECTS.get(str(self.spec.get("project"))):
+            project_log(p, "you", " · ".join(x for x in (f"Container {self.name} has a clone of its own, on {branch}", copies_text(copied, skipped)) if x))
+
+    async def copy_includes(self, top: str, at: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """What .worktreeinclude lists, into the clone: up to WORKTREE_COPY_MAX each."""
+        copied: list[dict[str, str]] = []
+        skipped: list[dict[str, str]] = []
+        for rel in await worktree_includes(top):
+            name = rel.rstrip("/")
+            if (await git(top, "--literal-pathspecs", "ls-tree", at, "--", name, timeout=20))[1].strip():
+                skipped.append({"path": rel, "why": "already there"})
+            elif await asyncio.to_thread(tree_bytes, os.path.join(top, name), WORKTREE_COPY_MAX) > WORKTREE_COPY_MAX:
+                skipped.append({"path": rel, "why": f"over {WORKTREE_COPY_MAX >> 20} MB"})
+            else:
+                copied.append({"path": rel, "how": "copied"})
+        if copied:
+            import tarfile
+
+            def pack(f: IO[bytes]) -> None:
+                with tarfile.open(fileobj=f, mode="w") as tar:
+                    for c in copied:
+                        tar.add(os.path.join(top, c["path"].rstrip("/")), arcname=c["path"].rstrip("/"))
+                f.seek(0)
+
+            with tempfile.TemporaryFile(dir=STATE) as f:  # it has no name: nobody else reads it
+                await asyncio.to_thread(pack, f)
+                code, _, err = await docker("exec", "-i", *self.as_user(), self.id, "tar", "-xf", "-", "-C", top, data=f, timeout=600)
+            if code != 0:
+                raise RuntimeError(docker_said(err) or "tar failed there")
+        return copied, skipped
+
+    @contextlib.asynccontextmanager
+    async def fetched(self) -> AsyncIterator[tuple[str, dict[str, tuple[str, int]], int, list[str]]]:
+        """Its clone's branches, fetched into refs/mute/<name>/ here, out of everybody's way, until
+        the `with` ends: the repo here; by branch (`""`: the clone's HEAD on none), for those with
+        commits that are on no branch here, their ref and how many; how many files are changed there
+        and not committed; and, in words, what else only it has, which `bring` doesn't take."""
+        repo = self.repo()
+        if not self.spec.get("top"):
+            raise web.HTTPConflict(text=f"{self.name} has no clone of a repo of this computer")
+        if not repo:
+            raise web.HTTPConflict(text=f"{tilde(str(self.spec.get('top')))} is gone from this computer: there is no repo to bring its commits to")
+        if self.state != "online":
+            raise web.HTTPConflict(text=f"{self.name} is {self.state}: mute can't look into it")
+        space = f"refs/mute/{self.name}"
+
+        async def refs_in(where: str, form: str = "%(refname)") -> list[str]:
+            code, out, err = await git(repo, "for-each-ref", f"--format={form}", where, timeout=20)
+            if code != 0:
+                raise RuntimeError(git_said(err) or f"git for-each-ref failed ({code})")  # never "nothing": see ahead
+            return out.split()
+
+        async with self.fetching:
+            try:
+                said = await self.far_run(CONTAINER_LOOSE.replace('"$1"', shlex.quote(str(self.spec["top"]))), timeout=120)
+                changes = sum(int(n) for n in re.findall(r"^changes +(\d+)$", said, re.M))
+                other = [f"files changed in {tree}, or not: git there won't say" for tree in re.findall(r"^unknown (.+)$", said, re.M)]
+                if n := len(re.findall(r"^stash ", said, re.M)):
+                    other.append(f"{n} stash{'es' if n > 1 else ''}")
+                heads = re.findall(r"^head (\d+) ([0-9a-f]{40,64}) (.+)$", said, re.M)
+                known = set(await refs_in("refs/tags", "%(objectname)"))
+                tags = [(sha, tag) for sha, tag in re.findall(r"^tag ([0-9a-f]{40,64}) (.+)$", said, re.M) if sha not in known]
+                loose = {f"{space}/trees/{i}": sha for i, sha, _ in heads if i != "1"} | {f"{space}/tags/{i}": sha for i, (sha, _) in enumerate(tags)}
+                at = [f"{space}/head"] if any(i == "1" for i, *_ in heads) else []
+                specs = [f"+refs/heads/*:{space}/heads/*", *(f"+HEAD:{ref}" for ref in at),
+                         *(f"+{sha}:{ref}" for ref, sha in loose.items())]
+                code, _, err = await git(repo, "-c", "protocol.ext.allow=always", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules",
+                                         "--no-write-fetch-head", "--prune", self.git_url(), *specs, timeout=900)
+                if code != 0:
+                    raise RuntimeError(git_said(err) or f"git fetch failed ({code})")
+                refs, on_branch = {}, [f"--glob={space}/heads"]
+                for ref in await refs_in(f"{space}/heads") + at:
+                    main = ref == f"{space}/head"
+                    if n := await self.ahead(repo, [ref], on_branch if main else []):
+                        refs["" if main else ref.removeprefix(f"{space}/heads/")] = (ref, n)
+                on_branch += at
+                for i, _, tree in heads:
+                    if i != "1" and (n := await self.ahead(repo, [f"{space}/trees/{i}"], on_branch)):
+                        other.append(f"{n} commit{'s' if n > 1 else ''} on no branch in {tree}")
+                trees = [ref for ref in loose if ref.startswith(f"{space}/trees/")]
+                if tags and (n := await self.ahead(repo, [ref for ref in loose if ref not in trees], [*on_branch, *trees])):
+                    other.append(f"{n} commit{'s' if n > 1 else ''} only under a tag ({short(', '.join(tag for _, tag in tags), 100)})")
+                yield repo, refs, changes, other
+            except (RuntimeError, OSError) as e:
+                raise web.HTTPBadGateway(text=f"{self.name}: {short(e, 300)}") from None
+            finally:
+                _, out, _ = await git(repo, "for-each-ref", "--format=delete %(refname)", space, timeout=20)
+                await git(repo, "update-ref", "--stdin", data=out.encode(), timeout=60)
+
+    async def ahead(self, repo: str, refs: list[str], known: list[str]) -> int:
+        """How many commits they have that no branch or tag here has, nor was brought before."""
+        brought = [b["sha"] for b in (self.spec.get("brought") or {}).values()]
+        code, out, err = await git(repo, "rev-list", "--count", "--ignore-missing", *refs, "--not", "--branches", "--remotes", "--tags", *known, *brought, timeout=60)
+        if code != 0:
+            raise RuntimeError(err.strip() or f"git rev-list failed ({code})")  # never "nothing": a delete goes by it
+        return int(out)
+
+    async def left(self) -> dict[str, Any]:
+        """What only it has: commits, on which branches, and changes in no commit."""
+        async with self.fetched() as (repo, refs, changes, other):
+            return {"commits": await self.ahead(repo, [ref for ref, _ in refs.values()], []) if refs else 0,
+                    "branches": sorted(b or "no branch" for b in refs), "changes": changes, "other": other}
+
+    async def bring(self) -> dict[str, Any]:
+        """Its commits, onto branches of the repo here. Nothing is checked out: that is the person's
+        to do, once they have looked. A branch that git won't take is told, and the others come."""
+        brought, failed = [], []
+        async with self.fetched() as (repo, refs, changes, other):
+            for branch, (ref, n) in sorted(refs.items()):
+                try:
+                    brought.append({"from": branch, "to": await self.land(repo, branch, ref), "commits": n})
+                except (RuntimeError, OSError) as e:
+                    failed.append({"from": branch, "why": short(e, 200)})
+                finally:
+                    save_hosts()
+        if brought and (p := PROJECTS.get(str(self.spec.get("project")))):
+            project_log(p, "you", f"Brought from {self.name}: " + ", ".join(f"{b['to']} ({b['commits']} commit{'s' if b['commits'] != 1 else ''})" for b in brought))
+        log.info("container %s: brought %s", self.name, ", ".join(f"{b['to']} ({b['commits']})" for b in brought) or "nothing new")
+        if failed:
+            log.warning("container %s: not brought: %s", self.name, "; ".join(f"{f['from'] or 'its HEAD'}: {f['why']}" for f in failed))
+        return {"brought": brought, "failed": failed, "changes": changes, "other": other}
+
+    async def land(self, repo: str, branch: str, ref: str) -> str:
+        """The branch here that gets `ref`: the one of the same name when it is new here, or this
+        container's own and git can move it on; else <branch>-<name>, with - for its / where a branch
+        here is in the way of a name with one. git itself refuses to move one that is checked out,
+        or to leave commits behind; the latter is done all the same to a branch mute made, still
+        where mute left it (rebased there)."""
+        done = self.spec.setdefault("brought", {})
+        before = done.get(branch) or {}
+        base = branch if branch and (await git(repo, "check-ref-format", "--branch", branch, timeout=10))[0] == 0 else self.name
+        own = before.get("to") or (base if base == self.spec["branch"] else "")
+        beside = f"{base}-{self.name}"
+        flat = beside.replace("/", "-")  # fix/a can't be beside a branch called fix
+        why = ""
+        for to in dict.fromkeys([*([own] if own else []), base, beside, flat, *(f"{x}-{i}" for i in range(2, 30) for x in (beside, flat))]):
+            here = (await git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{to}", timeout=10))[1].strip()
+            if here and to != own:
+                continue
+            force = "+" if here and before.get("new") and here == before.get("sha") else ""
+            code, _, why = await git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ".", f"{force}{ref}:refs/heads/{to}", timeout=60)
+            if code == 0:
+                sha = (await git(repo, "rev-parse", ref, timeout=10))[1].strip()
+                done[branch] = {"to": to, "sha": sha, "new": not here or bool(before.get("new") and to == before["to"])}
+                return to
+        raise RuntimeError(git_said(why) or f"no branch here could take {branch}")
+
+    # -- the tunnel: a socket file here, each connection to it a `docker exec` of bin/mute-relay
+
+    async def open_tunnel(self, far: str, relay: str) -> None:
+        program = docker_program()
+
+        async def join(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            task = asyncio.current_task()
+            if task:
+                self.links.add(task)
+            proc = None
+            try:
+                proc = await asyncio.create_subprocess_exec(program, "exec", "-i", *self.as_user(), self.id, relay, far, stdin=asyncio.subprocess.PIPE,
+                                                            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                ends = [asyncio.create_task(copy_stream(reader, proc.stdin)), asyncio.create_task(copy_stream(proc.stdout, writer))]  # type: ignore[arg-type]
+                try:
+                    await asyncio.wait(ends, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.wait(ends, timeout=5)  # the other way: what is still on its way
+                finally:
+                    for t in ends:
+                        t.cancel()
+            except OSError as e:
+                log.warning("container %s: %s", self.name, e)
+            finally:
+                writer.close()
+                if proc and proc.returncode is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        proc.kill()
+                    await proc.wait()
+                if task:
+                    self.links.discard(task)
+
+        self.server = await asyncio.start_unix_server(join, path=str(self.sock))
+        self.sock.chmod(0o600)
+
+    async def close_link(self) -> None:
+        await super().close_link()
+        if self.server:
+            self.server.close()
+            self.server = None
+        for t in list(self.links):
+            t.cancel()
+        if self.links:
+            await asyncio.wait(list(self.links), timeout=5)
+
+    async def stop(self) -> None:
+        if self.storing:
+            self.storing.cancel()
+        await super().stop()
+
+    # -- mute there
+
+    def config(self) -> bytes:
+        folder = str(self.spec.get("folder") or "")
+        return remote_config() + (f"[projects]\ndefault_folder = {json.dumps(folder, ensure_ascii=False)}\n".encode() if folder else b"")
+
+    def claude_dir(self) -> str:
+        return f"{CONTAINER_TOOLS}/claude/{self.plat}" if self.made else super().claude_dir()
+
+    def exports(self) -> str:
+        """opencode at the end of PATH, so one installed there comes first; it is updated from here."""
+        return f'export PATH="$PATH:{CONTAINER_TOOLS}/opencode/{self.plat}/bin" OPENCODE_DISABLE_AUTOUPDATE=1' if self.made else ""
+
+    def claude_args(self) -> str:
+        own = container_settings()["claude_args"]
+        args = super().claude_args() if own is None else str(own).strip()
+        if self.spec.get("bypass") and "--permission-mode" not in args:
+            args = f"{args} --permission-mode bypassPermissions".strip()
+        return args
+
+    def more_args(self) -> list[str]:
+        return ['--image-path "$PATH"']
+
+    async def push_claude(self) -> None:
+        """One made here has the Claudes of this computer's store, read-only: a new version goes
+        there first, then mute in it is told."""
+        if self.made:
+            await store_opencode(self.plat)
+        want = await claude_wanted()
+        if self.made and CLAUDE_VERSION_RE.fullmatch(want) and stored("claude", self.plat) != want:
+            if not (self.storing and not self.storing.done()) and not (self.store_failed[0] == want and now() < self.store_failed[1]):
+                self.storing = asyncio.create_task(self.store(want))
+            return
+        await super().push_claude()
+
+    async def store(self, version: str) -> None:
+        def say(text: str) -> None:
+            self.store_note = {"state": "installing", "detail": text}
+            Bus.changed(save=False)
+
+        try:
+            await store_claude(self.plat, version, say)
+            self.store_note = {}
+            await super().push_claude()
+        except Exception as e:  # noqa: BLE001 - shown in the Explorer, tried again
+            self.store_failed = (version, now() + 600)
+            self.store_note = {"state": "error", "detail": f"Claude {version}: {short(e, 200)}"}
+            log.warning("containers: Claude %s (%s): %s", version, self.plat, e)
+        Bus.changed(save=False)
+
+    def trusted(self) -> dict[str, list[str]]:
+        folder = str(self.spec.get("folder") or "")  # the same code, at the same place
+        return {"trust": [folder]} if self.made and folder and claude_trusts(folder) else {}
+
+    async def ready(self) -> None:
+        """Once it is up: whether it can reach this mute, its project, and Claude started in it.
+        Side by side: looking up a name there can take a DNS server's time to say no."""
+        async def tried(what: Awaitable[None]) -> None:
+            try:
+                await what
+            except Exception as e:  # noqa: BLE001 - it works without
+                log.warning("container %s: %s", self.name, (e.text if isinstance(e, web.HTTPException) else e) or type(e).__name__)
+        await asyncio.gather(tried(self.look_back()), tried(self.settle()))
+
+    async def look_back(self) -> None:
+        hosts = dict.fromkeys(["127.0.0.1", *self.gateways, "host.docker.internal", *([BIND] if BIND not in ("0.0.0.0", "::", "127.0.0.1", "::1", "localhost") else [])])
+        urls = dict.fromkeys(x for x in (*(f"http://{f'[{h}]' if ':' in h else h}:{PORT}" for h in hosts), str(CONFIG["ntfy"].get("public_url") or ""),
+                                         *(f"{scheme}://{h}" for h in sorted(EXTRA_HOSTS) for scheme in ("https", "http"))) if x)
+        relay = f'"$D/bin/{bundle()[0]}/bin/mute-relay"'  # its first line is mute's Python there
+        out = await self.far_run(f'D={self.dir}; "$(head -n 1 {relay} | cut -c 3-)" - {shlex.join(urls)}', CONTAINER_REACH.encode(), timeout=20)
+        self.reach = out.strip()
+        if self.reach:
+            log.warning("container %s can use this mute at %s: with --token-file it could not", self.name, self.reach)
+        Bus.changed(save=False)
+
+    async def settle(self) -> None:
+        todo = self.spec.get("todo")
+        if not todo:
+            return
+        if todo.get("logins") and (keys := opencode_logins()):
+            await self.far_run('umask 077; d="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"; mkdir -p "$d" && { [ -e "$d/auth.json" ] || cat > "$d/auth.json"; }',
+                               json.dumps(keys).encode())
+            log.info("container %s: given opencode's keys for %s", self.name, ", ".join(sorted(keys)))
+        todo.pop("logins", None)
+        if self.spec.get("folder") and not todo.get("made"):
+            r = await self.request("POST", "/api/projects", body={"name": todo["name"], "repo": self.spec["folder"], "color": todo.get("color", "")})
+            if r.status != 200:
+                raise RuntimeError(f"its project was not made: {short(str(r.text), 200)}")
+            todo["made"] = split_id(json.loads(r.body)["id"])[0]
+            save_hosts()
+        start = todo.get("start") or ""
+        if start == "opencode" and not stored("opencode", self.plat) and "opencode" not in ((self.snap or {}).get("agents") or []):
+            add_note(f"{self.name}: opencode was not started", "The opencode of this computer does not run in this container (another system or libc). Install it there: Shell as root.")
+            start = ""
+        if start == "claude" and await claude_wanted() == "none":
+            start = ""
+        if start:
+            while start != "shell" and start not in ((self.snap or {}).get("agents") or []):  # still on its way, or tried again
+                await asyncio.sleep(1)
+            r = await self.request("POST", "/api/sessions", body={"name": todo.get("name", ""), "project": todo.get("made", ""), **({} if start == "shell" else {"agent": start})})
+            if r.status != 200:
+                raise RuntimeError(f"{start} was not started: {short(str(r.text), 200)}")
+        self.spec.pop("todo", None)
+        save_hosts()
+
+
+async def copy_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """One way of a connection, to its end."""
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+    except OSError:
+        pass
+    finally:
+        with contextlib.suppress(OSError, RuntimeError):
+            writer.close()
+
+
+def made_containers() -> list[Container]:
+    return [r for r in HOSTS.values() if isinstance(r, Container) and r.made]
+
+
+async def note_addresses() -> None:
+    """The containers' addresses, before mute listens: docker starts them by itself after a reboot,
+    maybe at others than hosts.json has, which stay when docker doesn't answer in time."""
+    boxes = made_containers()
+    if not boxes or not docker_program():
+        return
+    try:
+        code, out, err = await docker("container", "inspect", *(r.id for r in boxes), timeout=5)
+        if code == 0 or "no such container" in err.lower():
+            found = {str(x.get("Name")).lstrip("/"): x for x in json.loads(out or "[]")}
+            for r in boxes:
+                r.note_ips(found.get(r.id))
+    except (RuntimeError, OSError, ValueError) as e:
+        log.warning("containers: their addresses were not read: %s", e)
+
+
+def new_host_name(name: str) -> str:
+    """A computer's or a container's name, checked; the web error otherwise."""
+    if not HOST_NAME.match(name):
+        raise web.HTTPBadRequest(text="A computer's name takes a-z, 0-9 and -, up to 31 characters")
+    if name in (HOST.lower(), my_name().lower()):
+        raise web.HTTPBadRequest(text=f"{name} is this computer's own name: pick another")
+    if name in HOSTS:
+        raise web.HTTPConflict(text=f"There is already a computer called {name}")
+    return name
+
+
+def add_container(name: str, spec: dict[str, Any], request: web.Request) -> web.Response:
+    r = HOSTS[new_host_name(name)] = Container(name, spec)  # again: another may have come while git was asked
+    save_hosts()
+    r.start()
+    log.info("container %s %s (%s) from %s", name, "asked for" if r.made else "attached to", spec.get("dockerfile") or spec.get("image") or spec["id"], client(request))
+    Bus.changed(save=False)
+    return web.json_response(r.view())
+
+
+async def container_source(pid: str) -> tuple[dict[str, Any], str, str]:
+    """The project to make a container for, its folder, and the repo or worktree that is in; the web
+    error when there can't be one."""
+    p = PROJECTS.get(pid)
+    if not p:
+        raise web.HTTPNotFound(text="No such project here: a container is made for a project of this computer")
+    folder = project_folder(p["id"])
+    if not folder or not os.path.isdir(folder):
+        raise web.HTTPConflict(text=f"{p['name']} has no folder: a container works on a clone of its repo (Project settings)")
+    folder = os.path.realpath(folder)
+    code, out, err = await git_read(folder, "rev-parse", "--show-toplevel", timeout=10)
+    if code != 0:
+        raise web.HTTPConflict(text=f"{tilde(folder)} is not in a git repo: a container works on a clone of one. git init and a first commit make it one"
+                               if "not a git repository" in err else short(err.strip() or "git does not answer", 300))
+    if (await git_read(folder, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", timeout=10))[0] != 0:
+        raise web.HTTPConflict(text=f"{tilde(folder)} has no commit yet: a container works on a clone of it")
+    return p, folder, os.path.realpath(out.rstrip("\n"))
+
+
+async def container_branch(top: str, wanted: str, name: str) -> tuple[str, str]:
+    """The branch its clone is on, and the commit that starts at: the one asked for (here, else
+    origin's, else a new one from origin's default branch, as New worktree does), or this folder's."""
+    if not wanted:
+        _, out, _ = await git_read(top, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=10)
+        refs, branch = ["HEAD"], out.strip() or name
+    else:
+        code, out, _ = await git_read(top, "check-ref-format", "--branch", wanted, timeout=10)
+        if code != 0 or wanted.startswith("-"):
+            raise web.HTTPBadRequest(text=f"git does not take {wanted!r} as a branch name")
+        branch = out.strip()
+        refs = [f"refs/heads/{branch}", f"refs/remotes/origin/{branch}", await default_base(top)]
+    for ref in refs:
+        code, out, _ = await git_read(top, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", timeout=10)
+        if code == 0:
+            return branch, out.strip()
+    raise web.HTTPConflict(text=f"There is nothing to start {branch} from")
+
+
+async def api_container_info(request: web.Request) -> web.Response:
+    """For New container…: whether docker answers, the images here, and which logins it could have;
+    of the `project` whose repo it gets a clone of, if any, the folder and branch, what isn't
+    committed there and what goes along all the same, and the Dockerfiles in it."""
+    pid = request.query.get("project", "")
+    _, folder, top = await container_source(pid) if pid else ({}, "", "")
+    try:
+        code, out, err = await docker("image", "ls", "--format", "{{.Repository}}:{{.Tag}}", timeout=15)
+    except RuntimeError as e:
+        code, out, err = 1, "", str(e)
+    if code != 0:
+        raise web.HTTPBadGateway(text=docker_said(err) or "docker does not answer")
+    default = str(container_settings()["image"])
+    images = [x for x in dict.fromkeys(out.split()) if "<none>" not in x and not x.startswith("mute-")
+              and not re.search(r":[0-9a-f]{12,}$", x)]  # what builds leave behind
+    plain = {"image": default, "images": images[:200], "login": bool(await asyncio.to_thread(claude_token)),
+             "opencode": {"here": is_program(os.path.realpath(find_program("opencode") or "/nonexistent")), "logins": sorted(opencode_logins())}}
+    if not top:
+        return web.json_response(plain)
+    (_, branch, _), (code, changed, _), include = await asyncio.gather(
+        git_read(top, "symbolic-ref", "--quiet", "--short", "HEAD", timeout=10), git_read(top, "status", "--porcelain", timeout=30), worktree_includes(top))
+    return web.json_response({**plain, "folder": folder, "branch": branch.strip(), "changes": len(changed.splitlines()) if code == 0 else None, "include": include,
+                              "dockerfiles": [f for f in DOCKERFILES if os.path.isfile(os.path.join(folder, f))]})
+
+
+def parse_ports(value: Any) -> list[str]:
+    """"3000, 8080:80" -> ["3000:3000", "8080:80"]: this computer's port, then the container's."""
+    ports = []
+    for word in re.split(r"[\s,]+", str(value or "").strip()):
+        if not word:
+            continue
+        m = re.fullmatch(r"(\d{1,5})(?::(\d{1,5}))?", word)
+        pair = (int(m[1]), int(m[2] or m[1])) if m else (0, 0)
+        if not all(0 < n < 65536 for n in pair):
+            raise web.HTTPBadRequest(text=f"{word} is not a port: write 3000, or 8080:80 for port 80 there on 8080 here")
+        ports.append(f"{pair[0]}:{pair[1]}")
+    return list(dict.fromkeys(ports))
+
+
+async def api_containers(request: web.Request) -> web.Response:
+    """The running containers mute could attach to: not its own, nor one it is in already."""
+    try:
+        code, out, err = await docker("ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Label \"mute.name\"}}", timeout=15)
+    except RuntimeError as e:
+        code, out, err = 1, "", str(e)
+    if code != 0:
+        raise web.HTTPBadGateway(text=docker_said(err) or "docker does not answer")
+    taken = {r.id for r in HOSTS.values() if isinstance(r, Container)}
+    rows = [(x.split("\t") + ["", ""])[:3] for x in out.splitlines() if x]
+    return web.json_response([{"id": n.split(",")[0], "image": i} for n, i, ours in rows if not ours and n.split(",")[0] not in taken])
+
+
+async def api_container_add(request: web.Request) -> web.Response:
+    """Make a container ({name, image, ports, start: shell|claude|opencode, bypass, logins}), with a
+    clone of a project's repo in it if that is asked for ({project, branch, dockerfile}); or attach
+    to one that runs ({attach, name}). It comes up by itself: `hosts` in the state says how far it is."""
+    body = await body_json(request)
+    if not docker_program():
+        raise web.HTTPConflict(text="docker is not installed on this computer")
+    if attach := str(body.get("attach") or "").strip():
+        if not CONTAINER_ID.match(attach):
+            raise web.HTTPBadRequest(text="Which container?")
+        name = new_host_name(str(body.get("name") or "").strip().lower() or host_name_for(attach.replace("_", "-")))
+        code, out, err = await docker("container", "inspect", "-f", "{{.State.Running}} {{.Name}}", attach, timeout=30)
+        if code != 0 or not out.startswith("true "):
+            raise web.HTTPConflict(text=docker_said(err) if code != 0 else f"{attach} is not running")
+        real = out.split()[1].lstrip("/")
+        if any(isinstance(r, Container) and r.id == real for r in HOSTS.values()):
+            raise web.HTTPConflict(text=f"mute is in {real} already")
+        return add_container(name, {"id": real}, request)
+    pid = str(body.get("project") or "")
+    p, folder, top = await container_source(pid) if pid else ({}, "", "")
+    name = new_host_name(str(body.get("name") or "").strip().lower() or free_host_name(p.get("name") or "box"))
+    start = body.get("start") or ""
+    if start not in ("", "shell", "claude", "opencode"):
+        raise web.HTTPBadRequest(text="start: shell, claude or opencode")
+    dockerfile, image = str(body.get("dockerfile") or "").strip(), str(body.get("image") or "").strip()
+    if dockerfile:
+        file = os.path.realpath(os.path.join(folder, dockerfile))
+        if not folder or not file.startswith(folder + os.sep) or not os.path.isfile(file):
+            raise web.HTTPBadRequest(text=f"There is no {dockerfile} in {tilde(folder) or 'a project'}")
+        dockerfile, image = os.path.relpath(file, folder), ""
+    elif not IMAGE.match(image := image or str(container_settings()["image"])):
+        raise web.HTTPBadRequest(text=f"{image} is not an image's name")
+    spec: dict[str, Any] = {"id": f"mute-{name}", "uid": os.urandom(16).hex(), "made": True, "make": True, "image": image, "dockerfile": dockerfile,
+                            "ports": parse_ports(body.get("ports")), "bypass": body.get("bypass") is True,
+                            "todo": {"start": start, "logins": body.get("logins") is True}}
+    if p:
+        branch, at = await container_branch(top, str(body.get("branch") or "").strip(), name)
+        spec.update(project=p["id"], folder=folder, top=top, main=await main_worktree(top) or top, branch=branch, at=at)
+        spec["todo"].update(name=p["name"], color=p.get("color", ""))
+    made = add_container(name, spec, request)
+    if p:
+        project_log(p, "you", f"New container {name}, from {dockerfile or image}, on {spec['branch']}")
+    return made
+
+
+def free_host_name(text: str) -> str:
+    base = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")[:27].strip("-") or "box"
+    taken = {*HOSTS, HOST.lower(), my_name().lower()}
+    return next(n for n in (base, *(f"{base}-{i}" for i in range(2, 1000))) if n not in taken)
+
+
+async def api_container_power(request: web.Request) -> web.Response:
+    r = get_host(request)
+    on = (await body_json(request)).get("on")
+    if not isinstance(r, Container) or not r.made:
+        raise web.HTTPConflict(text=f"mute did not make {r.name}: it does not start or stop it")
+    if not isinstance(on, bool):
+        raise web.HTTPBadRequest(text="on: true or false")
+    log.info("container %s: %s, asked from %s", r.name, "start" if on else "stop", client(request))
+    try:
+        await r.power(on)
+    except RuntimeError as e:
+        raise web.HTTPBadGateway(text=str(e)) from None
+    return web.json_response(r.view())
+
+
+async def api_container_commits(request: web.Request) -> web.Response:
+    """What a container's clone has that isn't here (GET); those commits, brought here (POST)."""
+    r = get_host(request)
+    if not isinstance(r, Container):
+        raise web.HTTPConflict(text=f"{r.name} is not a container")
+    return web.json_response(await (r.bring() if request.method == "POST" else r.left()))
 
 
 # The Explorer's folds (asked for on 2026-12-19: kept in the browser, they went with its site
@@ -4696,13 +6030,7 @@ async def api_host_add(request: web.Request) -> web.Response:
     ssh = str(body.get("ssh") or "").strip()
     if not SSH_TARGET.match(ssh):
         raise web.HTTPBadRequest(text="Give an SSH host: a name from ~/.ssh/config, or user@host")
-    name = str(body.get("name") or "").strip().lower() or host_name_for(ssh)
-    if not HOST_NAME.match(name):
-        raise web.HTTPBadRequest(text="A computer's name takes a-z, 0-9 and -, up to 31 characters")
-    if name in (HOST.lower(), my_name().lower()):
-        raise web.HTTPBadRequest(text=f"{name} is this computer's own name: pick another")
-    if name in HOSTS:
-        raise web.HTTPConflict(text=f"There is already a computer called {name}")
+    name = new_host_name(str(body.get("name") or "").strip().lower() or host_name_for(ssh))
     r = HOSTS[name] = Remote(name, ssh)
     save_hosts()
     r.start()
@@ -4723,6 +6051,8 @@ async def api_host_remove(request: web.Request) -> web.Response:
     if r.fixed:
         raise web.HTTPConflict(text=f"{r.name} is set in the config ([remote.computers]): remove it there")
     forget = request.query.get("forget") == "1"
+    if forget and isinstance(r, Container) and r.made:
+        raise web.HTTPConflict(text=f"mute made {r.name}: delete it instead")  # guard goes by HOSTS
     log.info("computer %s: removing it%s, from %s", r.name, " (forgetting it only)" if forget else "", client(request))
     problem = (await r.stop()) if forget else await r.remove()
     HOSTS.pop(r.name, None)
@@ -4734,12 +6064,19 @@ async def api_host_remove(request: web.Request) -> web.Response:
     return web.json_response({"name": r.name, "problem": problem or ""})
 
 
+def get_ssh_host(request: web.Request) -> Remote:
+    r = get_host(request)
+    if isinstance(r, Container):
+        raise web.HTTPConflict(text=f"{r.name} is a container: there is nothing to log in to")
+    return r
+
+
 async def api_host_key(request: web.Request) -> web.Response:
-    return web.json_response(await get_host(request).host_key())
+    return web.json_response(await get_ssh_host(request).host_key())
 
 
 async def api_host_login(request: web.Request) -> web.Response:
-    r = get_host(request)
+    r = get_ssh_host(request)
     body = await body_json(request)
     password, fingerprint = body.get("password") or "", str(body.get("fingerprint") or "")
     if not isinstance(password, str) or len(password) > 4096:
@@ -4757,7 +6094,7 @@ async def api_host_login(request: web.Request) -> web.Response:
 
 
 async def api_host_logout(request: web.Request) -> web.Response:
-    r = get_host(request)
+    r = get_ssh_host(request)
     await r.logout()
     log.info("computer %s: logged out, from %s", r.name, client(request))
     Bus.changed(save=False)
@@ -5203,11 +6540,8 @@ async def api_session_create(request: web.Request) -> web.Response:
         name = name or convo["title"][:80]
         command = command or f"claude --resume {resume} {shlex.quote(prompt) if prompt else ''}".strip()
     else:
-        cwd = os.path.expanduser(str(body.get("cwd") or "").strip())
-        cwd = os.path.normpath(cwd) if cwd else \
-            (project_folder(project) if project else "") or default_folder() or str(Path.home())
-    if not os.path.isdir(cwd):
-        raise web.HTTPBadRequest(text=f"No such folder: {cwd}")
+        cwd = typed_folder(body.get("cwd")) or (project_folder(project) if project else "") or default_folder() or str(Path.home())
+    need_folder(cwd, body.get("mkdir") is True and not resume)
     s = await Session.spawn(name, project, cwd)
     command = with_hooks(command) if command else agent_command(str(body.get("agent") or ""), prompt)
     if resume or body.get("agent") or body.get("command"):
@@ -5948,6 +7282,9 @@ def allowed_host(host: str) -> bool:
 
 @web.middleware
 async def guard(request: web.Request, handler):
+    if any(request.remote and request.remote.removeprefix("::ffff:") in r.ips for r in made_containers()):
+        # What runs in a container may not drive mute, which has shells on this computer.
+        raise web.HTTPForbidden(text="Not from one of mute's containers")
     if not allowed_host(request.host):
         raise web.HTTPForbidden(text="Unknown host name; add it with --hosts")
     # Another site's page must not drive us: no foreign Origin on anything that acts.
@@ -6120,6 +7457,7 @@ async def on_startup(app: web.Application) -> None:
         start_install_claude()
     else:
         load_hosts()
+        await note_addresses()
         for r in HOSTS.values():
             r.start()
     subscribe = CONFIG["ntfy"].get("subscribe") or []
@@ -6238,12 +7576,13 @@ def parse_args() -> argparse.Namespace:
     far.add_argument("--claude-dir", type=Path, metavar="DIR", help="where that Claude goes, in a folder per version")
     far.add_argument("--claude-downloads", default=CLAUDE_DOWNLOADS, metavar="URL", help="where Claude is downloaded from")
     far.add_argument("--claude-args", default="", metavar="ARGS", help="added to `claude` in its sessions")
+    far.add_argument("--image-path", default="", metavar="PATH", help="in a container: its image's PATH, kept in its sessions")
     return p.parse_args()
 
 
 def main() -> None:
     global STATE, SOCKS, HOOKS_FILE, RCFILE, CONFIG_PATH, BIND, PORT, TOKEN, EXTRA_HOSTS, GH_POLL, QUIET
-    global REMOTE, SOCKET_PATH, DTACH_CMD, CLAUDE_DIR, CLAUDE_VERSION, CLAUDE_ARGS, CLAUDE_DOWNLOADS
+    global REMOTE, SOCKET_PATH, DTACH_CMD, CLAUDE_DIR, CLAUDE_VERSION, CLAUDE_ARGS, CLAUDE_DOWNLOADS, IMAGE_PATH, AVAILABLE
     args = parse_args()
     BIND, PORT = args.address, args.port
     STATE = args.state.expanduser().resolve()
@@ -6265,7 +7604,7 @@ def main() -> None:
         REMOTE, SOCKET_PATH = True, STATE / "mute.sock"
         DTACH_CMD = [sys.executable, str(BIN / "mute-dtach")]
         CLAUDE_DIR, CLAUDE_VERSION = (args.claude_dir.expanduser() if args.claude_dir else None), args.claude_version.strip()
-        CLAUDE_DOWNLOADS = args.claude_downloads.rstrip("/")
+        CLAUDE_DOWNLOADS, IMAGE_PATH = args.claude_downloads.rstrip("/"), args.image_path
         os.umask(0o077)
         for f in BIN.iterdir():  # mute-notify and mute-state run on mute's own Python there
             text = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""
@@ -6276,6 +7615,7 @@ def main() -> None:
     SOCKS.mkdir(parents=True, exist_ok=True)
     if REMOTE:
         write_rcfile()
+    AVAILABLE = agents_here()
     setup_logging(None if args.log.lower() == "none" else Path(args.log).expanduser() if args.log else STATE / "mute.log", args.debug)
     write_hook_settings()
     if str(CONFIG["projects"].get("default_folder") or "").strip() and not default_folder():
@@ -6340,6 +7680,12 @@ def main() -> None:
         web.get("/api/hosts/{name}/hostkey", api_host_key),
         web.post("/api/hosts/{name}/login", api_host_login),
         web.post("/api/hosts/{name}/logout", api_host_logout),
+        web.post("/api/hosts/{name}/power", api_container_power),
+        web.get("/api/hosts/{name}/commits", api_container_commits),
+        web.post("/api/hosts/{name}/commits", api_container_commits),
+        web.get("/api/containers", api_containers),
+        web.get("/api/containers/info", api_container_info),
+        web.post("/api/containers", api_container_add),
         web.static("/static", STATIC),
         *[route for plugin in PLUGINS.values() for route in plugin.routes],
         *[web.static(f"/plugins/{plugin.name}", folder) for plugin in PLUGINS.values() if (folder := plugin.static())],

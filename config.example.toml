@@ -56,6 +56,13 @@ plugin = true
 # [remote.computers]             # always connected; the page cannot remove these
 # deb = "deb"                    # name = "ssh host" (a ~/.ssh/config name or user@host)
 
+# Containers (New container…; docs/guide.md). Nothing here is needed.
+# [containers]
+# image = "mcr.microsoft.com/devcontainers/base:debian"  # what New container… offers first
+# claude_args = ""               # added to `claude` in them; without this line, [remote] claude_args
+# run_args = []                  # more options for `docker run`, e.g. ["--memory=8g", "--cpus=4"]
+# docker = "docker"              # the program
+
 # Plugins: each loads only when its table is here (enabled = false keeps it off).
 # The VMs view: a Google Cloud project's VMs, through gcloud's login. Every setting: plugins/vms/README.md
 # [plugins.vms]

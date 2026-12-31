@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""stdin and stdout, joined to a socket file: `docker exec -i` with it is mute's tunnel into a
+container, one per connection, as `ssh -L` is to another computer (Container in server.py)."""
+import os
+import socket
+import sys
+import threading
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.connect(sys.argv[1])
+except OSError as e:
+    sys.exit(f"{sys.argv[1]}: {e}")
+
+
+def up() -> None:
+    try:
+        while data := os.read(0, 65536):
+            s.sendall(data)
+    except OSError:
+        pass
+    try:  # the other side is done: mute there sees the connection end, and ends its side
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+threading.Thread(target=up, daemon=True).start()
+try:
+    while data := s.recv(65536):
+        while data:
+            data = data[os.write(1, data):]
+except OSError:
+    pass
+os._exit(0)

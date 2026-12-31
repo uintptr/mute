@@ -251,6 +251,30 @@ async function api(method, path, body, keepalive = false) {
   return type.includes('json') ? JSON.parse(text) : text;
 }
 
+// A project's or a session's folder that isn't there: the form offers to make it, which asks again
+// with `mkdir` (another computer, or a container, starts with none). Any other error as act() has it.
+async function actMaking(form, path, body, ok) {
+  form.querySelector('[data-nofolder]')?.remove();
+  try {
+    const r = await api('POST', path, { ...body, ...(form.dataset.mkdir ? { mkdir: true } : {}) });
+    if (ok) toast(ok);
+    return r;
+  } catch (e) {
+    const missing = /^No such folder: (.+)/.exec(e.message)?.[1];
+    if (!missing || body.resume) toast(e.message, true);
+    else {
+      form.querySelector('.buttons').insertAdjacentHTML('beforebegin', `<p class="lerr" data-nofolder>There is no ${esc(missing)}${body.host ? ` on ${esc(body.host)}` : ''} yet. <button type="button" class="btn small">Make the folder</button></p>`);
+      const line = form.querySelector('[data-nofolder]');
+      line.querySelector('button').addEventListener('click', () => { form.dataset.mkdir = '1'; form.requestSubmit(); });
+      form.addEventListener('input', () => { line.remove(); delete form.dataset.mkdir; }, { once: true });
+      line.scrollIntoView({ block: 'nearest' });
+    }
+    return null;
+  } finally {
+    delete form.dataset.mkdir;
+  }
+}
+
 async function act(promise, ok) {
   try {
     const r = await promise;
@@ -616,10 +640,10 @@ function statusBar() {
       + (proj(s.project) ? `<a class="sb" href="#/project/${s.project}">${esc(projPath(proj(s.project)))}</a>` : '');
   } else if (p) {
     here = (p.branch ? `<span class="sb">⎇ ${esc(p.branch)}</span>` : '')
-      + (p.gh ? `<a class="sb" href="${esc(safeUrl(p.gh.url))}" target="_blank" rel="noopener">PR #${p.gh.number} · ${esc(prStatus(p.gh)[0])}</a>` : '')
+      + (p.gh ? `<a class="sb" href="${esc(safeUrl(p.gh.url))}" target="_blank" rel="noopener">PR #${esc(p.gh.number)} · ${esc(prStatus(p.gh)[0])}</a>` : '')
       + `<span class="sb">${esc(STAGES.find(([k]) => k === p.stage)?.[1] || p.stage)}</span>`;
   }
-  const away = (S.hosts || []).filter(h => h.state !== 'online');
+  const away = (S.hosts || []).filter(h => !['online', 'stopped'].includes(h.state));  // a container stopped is meant to be
   return `<span class="sb host">${esc(myName())}</span>
     ${away.map(h => `<span class="sb" title="${esc(`${h.name}: ${h.state}${h.detail ? ` (${h.detail})` : ''}`)}"><span class="dot ${h.state === 'offline' ? 'needs' : 'work'}"></span>${esc(h.name)} ${esc(h.state)}</span>`).join('')}
     ${part('#/inbox', 'needs', n('needs'), 'need you')}
@@ -1128,6 +1152,12 @@ document.addEventListener('click', e => {
 
 const COMPUTER_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="15" height="11" rx="2"/><path d="M6 18h7M9.5 14v4"/><path d="M20 15v6M17 18h6"/></svg>';
 
+// A container of this computer's docker (New container…), shown as another computer is.
+const CONTAINER_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>';
+const NEW_CONTAINER_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 17.8 10.5 19.5 2.5 15V6l8-4.5 8 4.5v5"/><path d="m2.8 6.2 7.7 4.3 7.7-4.3M10.5 19.5v-9"/><path d="M20 15v6M17 18h6"/></svg>';
+// What a computer is reached through: "ssh box", or "container of debian:13".
+const hostHow = h => h.container ? `container ${h.container.made ? `of ${h.container.dockerfile || h.container.image}` : h.container.id}` : `ssh ${h.ssh}`;
+
 // One computer's part of the Explorer, once there are others: "Projects @ name", how it is
 // (connecting, offline and why), its projects, and its sessions in no project.
 function hostGroup(name) {
@@ -1137,19 +1167,23 @@ function hostGroup(name) {
   const tops = kids('', name);
   const count = S.projects.filter(p => hostOf(p) === name).length;
   const claude = h?.claude || {};
-  const line = h && state !== 'online' ? `${state}${h.detail ? `: ${h.detail}` : ''}`
+  const line = h && state !== 'online' ? (h.need === 'make' ? h.detail : `${state}${h.detail ? `: ${h.detail}` : ''}`)
     : claude.state === 'installing' || claude.state === 'error' ? claude.detail : '';
   const shut = foldedHosts.has(name);
   const needs = shut ? S.sessions.filter(s => hostOf(s) === name && s.bucket === 'needs').length : 0;
   const how = `click to ${shut ? 'unfold' : 'fold'}, Alt+click for its projects too, right-click for more`;
-  const tip = h ? `${name} · ssh ${h.ssh}${h.system ? ` · ${h.system}` : ''} · ${state}${h.detail ? `: ${h.detail}` : ''} (${how})`
+  const box = h?.container;
+  const tip = h ? `${name} · ${hostHow(h)}${h.system ? ` · ${h.system}` : ''} · ${state}${h.detail ? `: ${h.detail}` : ''} (${how})`
     : `${myName()}: this computer (${how})`;
   return `<div class="tsec host${shut ? ' shut' : ''}" data-act="fold-host" data-dropzone="top" data-host="${esc(name)}" data-key="th-${esc(name)}" title="${esc(tip)}">
       <button type="button" class="tw" data-act="fold-host" data-host="${esc(name)}" aria-label="${shut ? 'Unfold' : 'Fold'} ${esc(name || myName() || 'this computer')}" aria-expanded="${!shut}">${CHEVRON}</button>
-      ${h ? `<span class="hdot ${esc(state)}"></span>` : ''}Projects @ <b class="hn">${esc(name || myName() || 'here')}</b><span>${count}</span>${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}<span class="spacer"></span>
+      ${h ? `<span class="hdot ${esc(state)}"></span>` : ''}${box ? `<span class="hbox">${CONTAINER_ICON}</span>` : ''}Projects @ <b class="hn">${esc(name || myName() || 'here')}</b><span>${count}</span>${needs ? `<b class="badge" title="${needs} waiting on you">${needs}</b>` : ''}<span class="spacer"></span>
       <button type="button" class="ib small" data-act="host-menu" data-host="${esc(name)}" title="${esc(`More for ${name || myName()}`)}" aria-label="${esc(`More for ${name || myName()}`)}">⋯</button></div>
     ${line ? `<p class="hstate ${esc(state)}" title="${esc(line)}">${esc(line)}</p>` : ''}
-    ${h?.need ? `<div class="hlogin"><button type="button" class="btn small primary" data-act="host-login" data-host="${esc(name)}">Log in…</button></div>` : ''}
+    ${h?.need && !box ? `<div class="hlogin"><button type="button" class="btn small primary" data-act="host-login" data-host="${esc(name)}">Log in…</button></div>` : ''}
+    ${box && h.need === 'make' ? `<div class="hlogin">${btn('reconnect-host', 'Try again', { host: name }, 'small primary')} ${btn('remove-host', 'Delete', { host: name }, 'small ghost')}</div>` : ''}
+    ${box?.made && state === 'stopped' ? `<div class="hlogin">${btn('host-power', 'Start', { host: name, on: '1' }, 'small primary')}</div>` : ''}
+    ${box?.reach ? `<p class="hstate offline" title="${esc(`mute answers at ${box.reach} from inside this container, so a program there can use it, and open a shell on this computer. Start mute with --token-file to close that.`)}">can open shells on ${esc(myName() || 'this computer')}: needs --token-file</p>` : ''}
     ${state === 'online' && !shut ? `${tops.map(p => projectRow(p, 0)).join('') || '<p class="empty small">No projects yet.</p>'}
     <div class="tsub${loose.length ? '' : ' empty-zone'}" data-dropzone="loose" data-host="${esc(name)}" title="Drop a session here to take it out of its project">Not in a project <span>${loose.length}</span></div>
     ${loose.map(s => sessionLeaf(s, 0)).join('')}` : ''}`;
@@ -1163,6 +1197,7 @@ function explorerView() {
   return `<div class="tree" role="tree" aria-label="Projects and sessions">
     <div class="sidehead"><span>Explorer</span><span class="spacer"></span>
       ${ib('add-computer', 'Add a computer: its projects and sessions here too, over SSH', COMPUTER_ICON)}
+      ${S.docker ? ib('new-container', 'New container: a Linux of its own on this computer, shown as another computer', NEW_CONTAINER_ICON) : ''}
       ${ib('new-project', 'New project', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6M9 13h6"/></svg>')}
       ${ib('new-shell', `New shell ${hereText()} (Alt+Shift+T)`, '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m6 9 3 3-3 3"/><path d="M12 15h5"/></svg>')}
       ${ib(anyOpen ? 'fold-all' : 'unfold-all', anyOpen ? 'Fold all projects' : 'Unfold all projects', anyOpen
@@ -1344,10 +1379,10 @@ function worktreesCard(p) {
       : btn('remove-worktree', 'Remove…', { pid: p.id, path: e.path }, 'small ghost');
     return `<div class="wtrow" data-key="wt-${esc(e.path)}">${q ? folderIcon(q) : `<span class="pico open wt">${WORKTREE_ICON}</span>`}
       <span class="wtb"><b>${esc(e.branch || (e.detached ? `detached at ${e.head.slice(0, 7)}` : '?'))}</b><span class="muted small" title="${esc(e.path)}">${esc(showPath(e.path, host))}</span></span>
-      <span class="small wtp">${q ? `<a href="#/project/${q.id}">${esc(q.name)}</a>` : '<span class="muted">no project</span>'}${e.running ? `<span class="muted"> · ${e.running} session${e.running > 1 ? 's' : ''} in it</span>` : ''}</span>
+      <span class="small wtp">${q ? `<a href="#/project/${q.id}">${esc(q.name)}</a>` : '<span class="muted">no project</span>'}${e.running ? `<span class="muted"> · ${esc(e.running)} session${e.running > 1 ? 's' : ''} in it</span>` : ''}</span>
       <span class="wtsize small">${size}</span>${remove}</div>`;
   }).join('');
-  return `<div class="card" data-key="wts-${p.id}"><div class="cardhead"><b>Worktrees</b><span class="muted small">${items.length || p.worktrees}${sized.length ? ` · ${fmtBytes(total)}${sized.length < items.filter(e => e.exists).length ? ' measured so far' : ''}` : ''}</span><span class="spacer"></span>
+  return `<div class="card" data-key="wts-${p.id}"><div class="cardhead"><b>Worktrees</b><span class="muted small">${items.length || esc(p.worktrees)}${sized.length ? ` · ${fmtBytes(total)}${sized.length < items.filter(e => e.exists).length ? ' measured so far' : ''}` : ''}</span><span class="spacer"></span>
       ${gone ? `<button type="button" class="btn small ghost" data-act="prune-worktrees" data-pid="${p.id}" title="git worktree prune: forget the worktrees whose folder is gone">Prune ${gone}</button>` : ''}
       ${items.some(e => e.exists) ? `<button type="button" class="btn small" data-act="measure-worktrees" data-pid="${p.id}" ${w.measuring ? 'disabled' : ''} title="How much space each one takes (du); a big build tree takes a while">${w.measuring ? 'Measuring…' : sized.length ? 'Measure again' : 'Measure sizes'}</button>` : ''}</div>
     ${w.error ? `<p class="note bad">${esc(w.error)}</p>` : items.length ? `<div class="wtrows">${rows}</div>` : '<p class="note">Looking…</p>'}</div>`;
@@ -1387,7 +1422,7 @@ function projectView(pid, sid = '') {
   // What the page watches for you is one strip at the top of the main column (asked for on
   // 2026-12-16: the right-hand column it had took the terminal's width): the PR and its
   // checks, Wake and Check now, the branch's latest build, then a line to tell the agent what to do next.
-  const prRow = gh ? `<a class="wpr" href="${esc(safeUrl(gh.url))}" target="_blank" rel="noopener">PR #${gh.number}</a>
+  const prRow = gh ? `<a class="wpr" href="${esc(safeUrl(gh.url))}" target="_blank" rel="noopener">PR #${esc(gh.number)}</a>
       <span class="wtitle" title="${esc(gh.title)}">${esc(gh.title)}</span>${prChip(gh, false, false)}
       <span class="muted small">checked ${clock(gh.checked)}${checkItems.length ? '' : ' · no checks reported'}</span>`
     : `<p class="note">${p.gh_error ? `GitHub: ${esc(p.gh_error)}` : p.github ? `No pull request found for ${p.pr ? `#${p.pr}` : `branch ${esc(p.branch || '?')}`} on ${esc(p.github)}.` : p.repo ? 'The folder has no GitHub remote.' : folderOf(p).path ? `It works in ${esc(folderOf(p).from.name)}'s folder, whose PR shows there. Give it a folder of its own (${wide.matches ? 'double-click' : 'tap'} the folder at the top) to follow a PR here.` : `Set its folder (${wide.matches ? 'double-click' : 'tap'} “no folder” at the top) to follow its PR and CI here.`}</p>`;
@@ -1447,11 +1482,11 @@ function projectView(pid, sid = '') {
       <span class="chip ${holderCls}">${holder}</span>${prChip(gh)}
       <div class="crumb">${p.host ? `@ ${esc(p.host)} · ` : ''}${crumbEnd}</div>
       <span class="pstage small muted" title="Stage ${stage + 1} of ${STAGES.length}">${track(p.stage)}${esc(STAGES[stage]?.[1] || p.stage)}</span>
-      ${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}
+      ${bringBtn(p, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}
     </div>` : `<div class="phead">
       <div class="crumb"><a href="#/projects">Projects</a>${p.host ? ` @ ${esc(p.host)}` : ''} / ${ancestors(p).map(x => `<a href="#/project/${x.id}">${esc(x.name)}</a> / `).join('')}${crumbEnd}</div>
       <h1>${folderIcon(p)}${esc(p.name)} <span class="chip ${holderCls}">${holder}</span>${prChip(gh)}
-        <span class="spacer"></span>${!wide.matches && folderOf(p).path ? `<a class="btn ghost small" href="#/files/${p.id}">Files</a>` : ''}${p.repo && p.branch ? btn('new-worktree', 'New worktree', { pid: p.id }, 'ghost small') : ''}${children.length ? '' : btn('new-project', 'New sub-project', { parent: p.id }, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}</h1>
+        <span class="spacer"></span>${!wide.matches && folderOf(p).path ? `<a class="btn ghost small" href="#/files/${p.id}">Files</a>` : ''}${bringBtn(p, 'small')}${p.repo && p.branch ? btn('new-worktree', 'New worktree', { pid: p.id }, 'ghost small') : ''}${S.docker && !p.host && folderOf(p).path ? btn('new-container', 'New container', { pid: p.id }, 'ghost small') : ''}${children.length ? '' : btn('new-project', 'New sub-project', { parent: p.id }, 'ghost small')}${btn('project-settings', 'Settings', { pid: p.id }, 'ghost small')}</h1>
       ${p.goal ? `<div class="goal">${esc(p.goal)}</div>` : ''}
       ${track(p.stage, true)}
     </div>`;
@@ -1771,7 +1806,7 @@ async function loadDiff(key, id) {
 }
 
 const CHANGE_NAMES = { M: 'Changed', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'In conflict', '?': 'New, not in git yet' };
-const plusMinus = f => f.binary ? '<span class="muted">binary</span>' : `<span class="c-done">+${f.adds}</span> <span class="c-bad">−${f.dels}</span>`;
+const plusMinus = f => f.binary ? '<span class="muted">binary</span>' : `<span class="c-done">+${esc(f.adds)}</span> <span class="c-bad">−${esc(f.dels)}</span>`;
 
 function changesCard(key, stamp) {
   loadChanges(key, stamp);
@@ -1789,11 +1824,11 @@ function changesCard(key, stamp) {
       ${open && f.status !== 'D' ? `<a class="chopen small" href="${esc(changedHref(key, d.folder, f.path, open.diff))}">Open the file</a>` : ''}
       ${open ? `<div class="diff" data-keep data-diff data-key="diff-${open.ver}" ${attrs({ chg: key, id })}></div>` : ''}</div>`;
   }).join('');
-  return `<div class="card changes" data-key="chg-${key}"><div class="cardhead"><b>Changes</b><span class="small">${part.count ? `${part.count} file${part.count > 1 ? 's' : ''} ${plusMinus(part)}` : ''}</span><span class="spacer"></span>
+  return `<div class="card changes" data-key="chg-${key}"><div class="cardhead"><b>Changes</b><span class="small">${part.count ? `${esc(part.count)} file${part.count > 1 ? 's' : ''} ${plusMinus(part)}` : ''}</span><span class="spacer"></span>
       ${d.branch ? `<span class="btnrow">${tab('work', `Uncommitted ${d.work.count}`)}${tab('branch', `Since ${d.branch.base} ${d.branch.count}`)}</span>` : ''}
       <button type="button" class="btn small ghost" data-act="changes-refresh" ${attrs({ key })} title="Look again now">Refresh</button></div>
     ${c.error ? `<p class="note bad">${esc(c.error)}</p>` : ''}
-    ${scope === 'branch' ? `<details class="chlog"><summary class="small">${part.commit_count} commit${part.commit_count > 1 ? 's' : ''}</summary>${part.commits.map(x => `<div class="small"><code>${esc(x.sha)}</code> ${esc(x.subject)} <span class="muted">${clock(x.t)}</span></div>`).join('')}${part.commit_count > part.commits.length ? `<div class="small muted">and ${part.commit_count - part.commits.length} older</div>` : ''}</details>` : ''}
+    ${scope === 'branch' ? `<details class="chlog"><summary class="small">${esc(part.commit_count)} commit${part.commit_count > 1 ? 's' : ''}</summary>${part.commits.map(x => `<div class="small"><code>${esc(x.sha)}</code> ${esc(x.subject)} <span class="muted">${clock(x.t)}</span></div>`).join('')}${part.commit_count > part.commits.length ? `<div class="small muted">and ${part.commit_count - part.commits.length} older</div>` : ''}</details>` : ''}
     ${rows || `<p class="note">Nothing ${scope === 'work' ? 'uncommitted' : 'changed'} in its folder.</p>`}
     ${part.count > part.files.length ? `<p class="note">${part.count - part.files.length} more files are not listed.</p>` : ''}</div>`;
 }
@@ -3075,7 +3110,7 @@ async function fillConversations(host = '') {
   const here = dlg.querySelector('[name=cwd]').value.trim();
   const opt = c => {
     const why = c.open === 'mute' ? ` (open in ${c.open_label})` : c.open ? ' (open in another terminal)' : c.missing ? ' (folder gone)' : '';
-    return `<option value="${c.id}" ${c.open || c.missing ? 'disabled' : ''}>${esc(short(c.title || c.prompt, 60))} · ${esc(c.folder)} · ${age(c.time)}${esc(why)}</option>`;
+    return `<option value="${esc(c.id)}" ${c.open || c.missing ? 'disabled' : ''}>${esc(short(c.title || c.prompt, 60))} · ${esc(c.folder)} · ${age(c.time)}${esc(why)}</option>`;
   };
   const mine = here ? convos.filter(c => c.folder === here || c.cwd === here) : [];
   const rest = convos.filter(c => !mine.includes(c));
@@ -3159,7 +3194,7 @@ function projectSettingsDialog(pid) {
     ${colorField(p.color)}
     <label class="field">Folder<input name="repo" value="${esc(p.repo)}" placeholder="${esc(parentOf(p) ? inheritedHint(parentOf(p)) : `${hostFolder(hostOf(p)) || '~'} if empty`)}" data-folders="${esc(hostOf(p))}" aria-autocomplete="list" autocomplete="off" spellcheck="false"></label>
     <label class="field">GitHub repo<input name="github" value="${esc(p.github_set || '')}" placeholder="${esc(p.github || 'owner/name, read from the folder when empty')}" autocomplete="off"></label>
-    <label class="field">Pull request<input name="pr" value="${p.pr || ''}" inputmode="numeric" placeholder="${p.gh ? `#${p.gh.number}, found from the branch` : 'found from the branch when empty'}" autocomplete="off"></label>
+    <label class="field">Pull request<input name="pr" value="${esc(p.pr || '')}" inputmode="numeric" placeholder="${p.gh ? `#${esc(p.gh.number)}, found from the branch` : 'found from the branch when empty'}" autocomplete="off"></label>
     <div class="buttons"><button class="btn danger" type="button" data-act="delete-project" data-pid="${p.id}">Delete project</button><span class="spacer"></span>
       <button class="btn" type="button" data-act="close-dialog">Cancel</button><button class="btn primary">Save</button></div></form>`);
   wireColorPick();
@@ -3239,6 +3274,7 @@ function addComputerDialog() {
     <label class="field">SSH host<input name="ssh" required autocomplete="off" list="ssh-hosts" placeholder="a Host from ~/.ssh/config, or user@host" autofocus><datalist id="ssh-hosts"></datalist>
       <small>A key (the agent's) is best. One that wants a password, or that ssh has no host key for yet, shows a Log in… button once added.</small></label>
     <label class="field">Name<input name="name" autocomplete="off" pattern="[a-z0-9][a-z0-9\\-]{0,30}" placeholder="its SSH host's"><small>How the Explorer calls it: a–z, 0–9 and -.</small></label>
+    ${S.docker ? `<p class="note">Or a container of this computer's docker: <button type="button" class="textlink" data-act="new-container">a new container</button>, or <button type="button" class="textlink" data-act="attach-container">one that runs already</button>.</p>` : ''}
     <div class="buttons"><button class="btn" type="button" data-act="close-dialog">Cancel</button><button class="btn primary">Add</button></div></form>`);
   const ssh = dlg.querySelector('[name=ssh]'), name = dlg.querySelector('[name=name]');
   ssh.addEventListener('input', () => {
@@ -3251,6 +3287,193 @@ function addComputerDialog() {
   }).catch(() => {});
 }
 
+// ----- containers: another computer, in this one's docker (asked for on 2026-12-31: "act like a
+// ssh session … a remote host but within a container"). It starts empty, or with a clone of its own
+// of a project's repo, whose commits come here when the person asks (bring-commits).
+
+const boxProjects = () => S.projects.filter(p => !p.host && folderOf(p).path);
+// The container a project there was made for: its name, or "" for any other project.
+function boxOf(p) {
+  const c = remoteHost(hostOf(p))?.container;
+  return c?.made && c.folder && p.repo === c.folder ? hostOf(p) : '';
+}
+const bringBtn = (p, cls) => boxOf(p) ? btn('bring-commits', 'Bring commits over', { host: boxOf(p) }, cls) : '';
+// The name a container gets when none is given, as the server makes it.
+function boxName(text) {
+  const base = text.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 27).replace(/-+$/, '') || 'box';
+  const taken = x => x === (S.host || '').toLowerCase() || x === myName().toLowerCase() || !!remoteHost(x);
+  let name = base;
+  for (let i = 2; taken(name); i++) name = `${base}-${i}`;
+  return name;
+}
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// The container just asked for here, whose first session opens by itself, as a new shell does,
+// unless you have gone somewhere else meanwhile.
+let boxWanted = null;  // { host, hash, t }
+function openWanted() {
+  if (!boxWanted) return;
+  if (location.hash !== boxWanted.hash || !remoteHost(boxWanted.host) || dlg.open || Date.now() - boxWanted.t > 15 * 60e3) {
+    if (!dlg.open) boxWanted = null;
+    return;
+  }
+  const s = S.sessions.find(x => hostOf(x) === boxWanted.host);
+  if (!s) return;
+  boxWanted = null;
+  go(openHref(s));
+}
+
+function containerDialog(opts = {}) {
+  const all = boxProjects(), p = all.find(x => x.id === opts.pid);
+  openDialog(`<form data-form="container"><h2>New container</h2>
+    <p class="note">A Linux of its own on this computer, that you use as another computer: open shells, make folders and projects, start agents. It gets your Claude settings, Claude's login token and your name for git, and nothing else of yours: not your files, your SSH keys or docker.</p>
+    <div class="pair"><label class="field">Name<input name="name" autocomplete="off" spellcheck="false" pattern="[a-z0-9][a-z0-9\\-]{0,30}"><small>a–z, 0–9 and -</small></label>
+      <label class="field">Start with<select name="start"><option value="shell">A shell</option><option value="claude">Claude</option><option value="opencode">opencode</option><option value="">Nothing</option></select></label></div>
+    <label class="field" data-box-image>Image<input name="image" autocomplete="off" spellcheck="false" list="box-images"><datalist id="box-images"></datalist>
+      <small data-box-hint>Asking docker…</small></label>
+    <label class="field">Ports<input name="ports" autocomplete="off" placeholder="none; e.g. 3000, or 8080:80"><small>Opened on this computer only (8080 here, 80 there)</small></label>
+    <label class="field">A copy of a project's repo in it<select name="project"><option value="">None: it starts empty</option>${all.map(x => `<option value="${esc(x.id)}" ${x.id === p?.id ? 'selected' : ''}>${esc(projPath(x))}</option>`).join('')}</select>
+      <small data-box-folder></small></label>
+    <label class="field" data-box-branch hidden>Branch<input name="branch" autocomplete="off" spellcheck="false" list="wt-branches"><datalist id="wt-branches"></datalist>
+      <small data-wt-hint></small></label>
+    <label class="field" data-box-from hidden>Made from<select name="dockerfile"><option value="">An image</option></select></label>
+    <label class="switch"><input type="checkbox" name="bypass"><span>Let Claude work there without asking (bypassPermissions)</span></label>
+    <label class="switch" data-box-keys hidden><input type="checkbox" name="logins"><span></span></label>
+    <p class="note" data-box-login hidden>Claude there will ask you to log in. To skip that in every container: run <code>claude setup-token</code> and save what it prints in <code>~/.config/mute/claude-token</code>.</p>
+    <p class="lerr" data-error hidden></p>
+    <div class="buttons"><button class="btn" type="button" data-act="close-dialog">Cancel</button><button class="btn primary">Create</button></div></form>`);
+  const form = dlg.querySelector('form'), q = s => form.querySelector(s);
+  const project = q('[name=project]'), image = q('[name=image]'), from = q('[name=dockerfile]'), branch = q('[name=branch]'), name = q('[name=name]');
+  let info = null, git = null;
+  const say = () => {
+    const x = image.value.trim() || info?.image || '', full = /:[^/]*$/.test(x) ? x : `${x}:latest`;
+    q('[data-box-image]').hidden = !!from.value;
+    q('[data-box-hint]').textContent = !info ? 'Asking docker…' : info.images.includes(full) ? 'It is on this computer already.' : 'Docker downloads it first, which can take minutes.';
+    name.placeholder = boxName(proj(project.value)?.name || 'box');
+    q('[data-wt-hint]').textContent = info && project.value ? boxBranchHint(info, git, branch.value.trim(), name.value.trim() || name.placeholder) : '';
+  };
+  const load = async () => {
+    const pid = project.value, mine = proj(pid), err = q('[data-error]'), here = () => form.isConnected && project.value === pid;
+    info = git = null;
+    err.hidden = true;
+    branch.value = branch.placeholder = '';
+    q('#wt-branches').innerHTML = '';
+    q('[data-box-branch]').hidden = !pid;
+    q('[data-box-from]').hidden = true;
+    from.innerHTML = '<option value="">An image</option>';
+    q('[data-box-folder]').textContent = mine ? `A clone of its own of ${showPath(folderOf(mine).path)}, at the same path. Your files stay as they are; its commits come here when you bring them over.` : '';
+    say();
+    try {
+      const r = await api('GET', `/api/containers/info?project=${encodeURIComponent(pid)}`);
+      if (!here()) return;
+      info = r;
+      image.placeholder = r.image;
+      q('#box-images').innerHTML = r.images.map(x => `<option value="${esc(x)}">`).join('');
+      q('[data-box-login]').hidden = r.login;
+      q('[name=start] [value=opencode]').disabled = !r.opencode.here;
+      q('[data-box-keys]').hidden = !r.opencode.here || !r.opencode.logins.length;
+      q('[data-box-keys] span').textContent = `Give it opencode's API keys (${r.opencode.logins.join(', ')})`;
+      if (pid) {
+        branch.placeholder = r.branch;
+        from.innerHTML += r.dockerfiles.map(f => `<option value="${esc(f)}">The project's ${esc(f)}</option>`).join('');
+        q('[data-box-from]').hidden = !r.dockerfiles.length;
+      }
+      say();
+      if (!pid) return;
+      const b = await api('GET', `/api/projects/${folderOf(mine).from.id}/branches`);  // fetches origin: seconds
+      if (!here()) return;
+      git = b;
+      q('#wt-branches').innerHTML = b.branches.map(x => `<option value="${esc(x.name)}">`).join('');
+      say();
+    } catch (x) {
+      if (!here()) return;
+      err.textContent = x.message;
+      err.hidden = false;
+      if (!info) q('[data-box-hint]').textContent = '';
+    }
+  };
+  for (const f of [image, branch, name]) f.addEventListener('input', say);
+  from.addEventListener('change', say);
+  project.addEventListener('change', load);
+  load();
+  if (wide.matches) (p ? branch : name).focus();
+}
+
+// What the clone starts from, what of the folder stays behind, and where its commits will go.
+function boxBranchHint(info, git, typed, name) {
+  const b = typed || info.branch, x = git?.branches.find(y => y.name === b);
+  const what = !typed ? (b ? `${b}, as last committed here` : 'The commit this folder is on')
+    : !git ? 'Fetching origin’s branches…' : x?.local ? `Your branch ${b}, as last committed` : x?.remote ? `origin’s ${b}` : `A new branch from ${git.base}`;
+  const include = info.include.slice(0, 3).join(', ') + (info.include.length > 3 ? ` and ${info.include.length - 3} more` : '');
+  const stays = info.changes ? `. ${count(info.changes, 'uncommitted change')} here ${info.changes === 1 ? 'stays' : 'stay'} here` : '';
+  const goes = include ? `. It also gets ${include} (your .worktreeinclude)` : '';
+  const back = b && (typed ? x?.at : true) ? `. Its commits will come back as ${b}-${name}, as ${b} is checked out here` : '';
+  return `${what}${stays}${goes}${back}.`;
+}
+
+// Deleting one: what only it has, looked for as the box opens, so nothing goes without being said.
+async function deleteBoxDialog(h, n) {
+  const c = h.container, made = h.need !== 'make', clone = !!c.folder;
+  // What was made in it beside the clone: mute can't look into that as it does into a repo.
+  const mine = f => f === c.top || f.startsWith(`${c.top}/`) || f.startsWith(`${c.top}-worktrees/`);
+  const besides = !clone ? [] : [...new Set([...S.projects.filter(p => hostOf(p) === h.name && p.repo).map(p => p.repo), ...S.sessions.filter(s => hostOf(s) === h.name && s.cwd !== h.home).map(s => s.cwd)])].map(f => String(f || '')).filter(f => f && !mine(f)).map(f => showPath(f, h.name));
+  const ok = await new Promise(resolve => {
+    openDialog(`<form method="dialog"><h2>Delete ${esc(h.name)}?</h2>
+      <p class="note">This closes its ${esc(count(n, 'session'))} and deletes the container with all that is only in it: ${clone ? 'its clone of the repo' : 'its files'}, packages installed, and its agents' conversations.${clone ? ` ${esc(showPath(c.folder))} here stays as it is.` : ''}</p>
+      <div data-left="${esc(h.name)}" data-besides="${esc(besides.slice(0, 5).join(', '))}">${!made ? '' : clone ? '<p class="note">Looking for commits that aren’t here yet…</p>' : tickBox('Delete it and every file in it: they can’t be recovered')}</div>
+      <div class="buttons"><button class="btn" value="no">Cancel</button><button class="btn danger" value="yes" ${made ? 'disabled' : ''}>Delete</button></div></form>`);
+    if (made && clone) fillLeft();
+    else if (made) wireTick();
+    whenClosed(v => resolve(v === 'yes'));
+  });
+  return ok;
+}
+
+// A tick that Delete waits for.
+const tickBox = text => `<label class="switch"><input type="checkbox" name="discard"><span>${esc(text)}</span></label>`;
+function wireTick() {
+  const tick = dlg.querySelector('[data-left] [name=discard]'), yes = dlg.querySelector('button[value=yes]'), sync = () => { yes.disabled = !!tick && !tick.checked; };
+  tick?.addEventListener('change', sync);
+  sync();
+}
+
+async function fillLeft() {
+  const box = dlg.querySelector('[data-left]');
+  if (!box) return;
+  let r, why = '';
+  try { r = await api('GET', `/api/hosts/${encodeURIComponent(box.dataset.left)}/commits`); } catch (e) { why = e.message; }
+  if (!box.isConnected) return;
+  const { besides } = box.dataset;
+  const only = r && [r.commits ? `${count(r.commits, 'commit')} (${r.branches.join(', ')})` : '', r.changes ? `${count(r.changes, 'file')} changed and not committed` : '', ...r.other,
+    besides ? `what is in ${besides}` : ''].filter(Boolean).join('; ');
+  box.innerHTML = !why && !only ? '<p class="note">All its commits are here, and nothing in its clone is uncommitted.</p>'
+    : `<p class="note warn">${why ? `mute can’t tell what it has that isn’t here. ${esc(why)}` : `Only it has: ${esc(only)}.`}</p>
+      ${r?.commits ? `<p>${btn('bring-commits', 'Bring commits over', { host: box.dataset.left }, 'small')}</p>` : ''}
+      ${tickBox(why ? 'Delete it all the same' : 'Delete it with them: they can’t be recovered')}`;
+  wireTick();
+}
+
+async function attachDialog() {
+  openDialog(`<form data-form="attach"><h2>Attach to a container</h2>
+    <p class="note">One that runs already on this computer, however it was made. mute copies itself into a folder of its own there (<code>~/${esc(S.remote_dir || '.mute-remote')}</code>), with Claude, your Claude settings and its login token, and shows its shells and agents here. Nothing else in it changes, and removing it deletes that folder.</p>
+    <label class="field">Container<select name="attach" required disabled><option value="">Asking docker…</option></select></label>
+    <label class="field">Name<input name="name" autocomplete="off" pattern="[a-z0-9][a-z0-9\\-]{0,30}" placeholder="the container's"><small>How the Explorer calls it: a–z, 0–9 and -.</small></label>
+    <p class="lerr" data-error hidden></p>
+    <div class="buttons"><button class="btn" type="button" data-act="close-dialog">Cancel</button><button class="btn primary" disabled>Attach</button></div></form>`);
+  const form = dlg.querySelector('form'), pick = form.querySelector('select');
+  try {
+    const list = await api('GET', '/api/containers');
+    if (!form.isConnected) return;
+    pick.innerHTML = list.map(c => `<option value="${esc(c.id)}">${esc(c.id)} (${esc(c.image)})</option>`).join('') || '<option value="">None is running</option>';
+    pick.disabled = form.querySelector('button.primary').disabled = !list.length;
+  } catch (x) {
+    const err = form.querySelector('[data-error]');
+    pick.innerHTML = '<option value="">None</option>';
+    err.textContent = x.message;
+    err.hidden = false;
+  }
+}
+
 // Right-click (or ⋯) on a computer's heading in the Explorer.
 let lastPoint = { x: 0, y: 0 };
 document.addEventListener('click', e => { lastPoint = { x: e.clientX, y: e.clientY }; }, true);
@@ -3259,14 +3482,22 @@ function hostMenu(name, x, y) {
   const h = name ? remoteHost(name) : null;
   if (name && !h) return;
   const label = name || myName() || 'this computer';
-  const online = !h || h.state === 'online';
-  openMenu(x, y, `<div class="mhead">${esc(label)}${h ? `<small> · ssh ${esc(h.ssh)} · ${esc(h.state)}</small>` : ''}</div>
-    ${online ? menuItem('new-shell', `New shell on ${label}`, { host: name }, '', '', 'shell') + menuItem('new-session', `New session on ${label}…`, { host: name }, '', '', 'agent')
+  const online = !h || h.state === 'online', box = h?.container;
+  // In a container with a clone of a project's repo, its project there: its home folder is empty.
+  const own = box?.folder && S.projects.find(p => hostOf(p) === name && p.repo === box.folder);
+  const at = own ? { project: own.id } : { host: name };
+  const running = online || (box && !['stopped', 'creating'].includes(h.state) && h.need !== 'make');
+  openMenu(x, y, `<div class="mhead">${esc(label)}${h ? `<small> · ${esc(hostHow(h))} · ${esc(h.state)}</small>` : ''}</div>
+    ${online ? menuItem('new-shell', `New shell on ${label}`, at, '', '', 'shell') + menuItem('new-session', `New session on ${label}…`, at, '', '', 'agent')
       + menuItem('new-project', `New project on ${label}…`, { host: name }, '', '', 'folder') : ''}
-    ${h ? `${online ? '<hr>' : ''}${online ? '' : menuItem('host-login', 'Log in…', { host: name })}${menuItem('reconnect-host', h.state === 'online' ? 'Reconnect' : 'Try again now', { host: name })}
+    ${box ? `${online ? '<hr>' : ''}${online && box.folder ? menuItem('bring-commits', 'Bring its commits over', { host: name }) : ''}${online ? menuItem('host-root', 'Shell as root (to install packages)', { host: name }) : ''}
+      ${h.state === 'stopped' ? '' : menuItem('reconnect-host', online ? 'Reconnect' : 'Try again now', { host: name })}
+      ${box.made && running ? menuItem('host-power', 'Stop', { host: name, on: '' }) : ''}${box.made && h.state === 'stopped' ? menuItem('host-power', 'Start', { host: name, on: '1' }) : ''}
+      <hr>${menuItem('remove-host', box.made ? 'Delete container…' : 'Remove from mute…', { host: name }, '', 'danger')}`
+      : h ? `${online ? '<hr>' : ''}${online ? '' : menuItem('host-login', 'Log in…', { host: name })}${menuItem('reconnect-host', h.state === 'online' ? 'Reconnect' : 'Try again now', { host: name })}
       ${h.by_password ? menuItem('host-logout', 'Log out (end the password login)', { host: name }) : ''}
       ${h.fixed ? '<div class="mlabel">Set in the config: remove it there</div>' : menuItem('remove-host', 'Remove computer…', { host: name }, '', 'danger')}`
-      : `<hr>${menuItem('rename-here', 'Rename this computer…', {})}${menuItem('add-computer', 'Add a computer…', {})}`}`);
+      : `<hr>${menuItem('rename-here', 'Rename this computer…', {})}${menuItem('add-computer', 'Add a computer…', {})}${S.docker ? menuItem('new-container', 'New container…', {}) + menuItem('attach-container', 'Attach to a container…', {}) : ''}`}`);
 }
 
 // Log in to another computer that refuses your key, or that ssh has no host key for yet: its
@@ -3353,10 +3584,13 @@ function jumpCommands() {
     ...S.projects.flatMap(p => [
       cmd(`New shell in ${p.name}`, 'new-shell', { project: p.id }, 'shell'), cmd(`New session in ${p.name}…`, 'new-session', { project: p.id }, 'agent'),
       ...(p.repo && p.branch ? [cmd(`New worktree in ${p.name}…`, 'new-worktree', { pid: p.id }, 'worktree')] : []),
+      ...(S.docker && !p.host && folderOf(p).path ? [cmd(`New container for ${p.name}…`, 'new-container', { pid: p.id }, 'container')] : []),
       cmd(`New sub-project in ${p.name}…`, 'new-project', { parent: p.id }, 'folder'), cmd(`Settings of ${p.name}…`, 'project-settings', { pid: p.id }),
     ]),
+    ...(S.hosts || []).filter(h => h.container?.folder && h.state === 'online').map(h => cmd(`Bring commits over from ${h.name}`, 'bring-commits', { host: h.name }, 'container')),
     cmd('Files', 'files', {}, 'folder', 'the project\'s, in the side panel'), cmd('Next session that needs you', 'next'), cmd('Notifications', 'bell'), cmd('Side panel on or off', 'toggle-side'),
-    cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), cmd('Settings', 'settings', {}, '', 'text sizes, font, cursor…'), cmd('Keyboard shortcuts', 'help'),
+    cmd('Fold every project', 'fold-all'), cmd('Unfold every project', 'unfold-all'), cmd('Add a computer…', 'add-computer'), ...(S.docker ? [cmd('New container…', 'new-container', {}, 'container'), cmd('Attach to a container…', 'attach-container', {}, 'container')] : []),
+    cmd('Settings', 'settings', {}, '', 'text sizes, font, cursor…'), cmd('Keyboard shortcuts', 'help'),
   ];
 }
 
@@ -3496,6 +3730,36 @@ const ACTIONS = {
   'new-session': d => newSessionDialog('project' in d || 'agent' in d || 'host' in d ? d : here()),
   'new-shell': d => newShell('project' in d ? { project: d.project, cwd: '', host: hostOf(d.project) } : 'host' in d ? { project: '', cwd: '', host: d.host } : here()),
   'add-computer': () => addComputerDialog(),
+  'new-container': d => containerDialog(d),
+  'attach-container': () => attachDialog(),
+  'host-power': async d => {
+    const h = remoteHost(d.host), on = !!d.on;
+    if (!h) return;
+    const n = S.sessions.filter(s => hostOf(s) === d.host).length;
+    if (!on && n && !await confirmBox(`Stop ${d.host}?`, `Its ${n} session${n === 1 ? '' : 's'} end${n === 1 ? 's' : ''}, and come${n === 1 ? 's' : ''} back when you start it: shells in their folders, Claude in its conversations. A turn at work is cut off.`, 'Stop')) return;
+    await act(api('POST', `/api/hosts/${encodeURIComponent(d.host)}/power`, { on }), on ? `Starting ${d.host}…` : `${d.host} stopped`);
+  },
+  // Its commits, onto branches here; nothing is checked out.
+  'bring-commits': async d => {
+    toast(`Looking for new commits in ${d.host}…`);
+    const r = await act(api('POST', `/api/hosts/${encodeURIComponent(d.host)}/commits`));
+    if (!r) return;
+    const more = (r.changes ? `. ${count(r.changes, 'file')} there ${r.changes === 1 ? 'is' : 'are'} changed and not committed` : '')
+      + (r.other.length ? `. Only there: ${r.other.join('; ')}` : '') + r.failed.map(f => `. ${f.from || 'Its HEAD'} did not come: ${f.why}`).join('');
+    toast(r.brought.length ? `Brought from ${d.host}: ${r.brought.map(b => `${count(b.commits, 'commit')} on ${b.to}`).join(', ')}${more}` : `${d.host} has no ${r.failed.length ? 'other ' : ''}new commits${more}`, r.failed.length > 0);
+    fillLeft();
+  },
+  // Root there, to install what the image lacks: a terminal here that runs docker exec, beside
+  // the project the container was made for.
+  'host-root': async d => {
+    const h = remoteHost(d.host);
+    if (!h?.container) return;
+    const s = await act(api('POST', '/api/sessions', { name: `root @ ${d.host}`, project: proj(h.container.project) ? h.container.project : '', command: h.container.root }));
+    if (!s) return;
+    learn('sessions', s);
+    probeEvents();
+    go(openHref(s));
+  },
   'rename-here': async () => {
     const name = await askText('Rename this computer', `Its name in mute; empty gives back its hostname, ${S.host}`, myName());
     if (name !== null && name.trim() !== myName()) renameHere(name.trim());
@@ -3519,12 +3783,14 @@ const ACTIONS = {
     const h = remoteHost(d.host);
     if (!h) return;
     const n = S.sessions.filter(s => hostOf(s) === d.host).length;
-    const dir = `${h.home || '~'}/${S.remote_dir || '.mute-remote'}`;
-    if (!await confirmBox(`Remove ${d.host}?`, `This closes its ${n} session${n === 1 ? '' : 's'} there, stops mute there and deletes ${dir}, which is everything mute put on it; its projects go with it. If it can't be reached, it is only removed from here.`, 'Remove', true)) return;
+    const dir = `${h.home || '~'}/${S.remote_dir || '.mute-remote'}`, c = h.container;
+    if (c?.made ? !await deleteBoxDialog(h, n)
+      : c ? !await confirmBox(`Remove ${d.host}?`, `This closes its ${count(n, 'session')} there and deletes ${dir}, which is everything mute put in it, its Claude conversations included. The container goes on running.`, 'Remove', true)
+      : !await confirmBox(`Remove ${d.host}?`, `This closes its ${n} session${n === 1 ? '' : 's'} there, stops mute there and deletes ${dir}, which is everything mute put on it; its projects go with it. If it can't be reached, it is only removed from here.`, 'Remove', true)) return;
     const r = await act(api('DELETE', `/api/hosts/${encodeURIComponent(d.host)}`));
     if (!r) return;
     if (r.problem) toast(`${d.host} is removed from here, but not cleaned up there: ${r.problem}`, true);
-    else toast(`${d.host} removed`);
+    else toast(`${d.host} ${c?.made ? 'deleted' : 'removed'}`);
     S.hosts = (S.hosts || []).filter(x => x.name !== d.host);
     render();
   },
@@ -3844,13 +4110,13 @@ document.addEventListener('submit', async e => {
         f.resume = '';
       }
       if (project === '+') {
-        const p = await act(api('POST', '/api/projects', { name: f.pname || 'New project', repo: f.cwd, ...(f.host ? { host: f.host } : {}) }));
+        const p = await actMaking(form, '/api/projects', { name: f.pname || 'New project', repo: f.cwd, ...(f.host ? { host: f.host } : {}) });
         if (!p) return;
         learn('projects', p);
         project = p.id;
       }
       const resume = f.agent === 'claude' ? f.resume || '' : '';
-      const s = await act(api('POST', '/api/sessions', { name: f.name, project, cwd: f.cwd, agent: f.agent, prompt: f.prompt, resume, ...(f.host ? { host: f.host } : {}) }), note ? '' : resume ? 'Resumed' : 'Started');
+      const s = await actMaking(form, '/api/sessions', { name: f.name, project, cwd: f.cwd, agent: f.agent, prompt: f.prompt, resume, ...(f.host ? { host: f.host } : {}) }, note ? '' : resume ? 'Resumed' : 'Started');
       if (!s) return;  // its error said, not hidden by the note
       if (note) toast(note.text, note.bad);
       learn('sessions', s);
@@ -3860,7 +4126,7 @@ document.addEventListener('submit', async e => {
       break;
     }
     case 'new-project': {
-      const p = await act(api('POST', '/api/projects', { name: f.name, repo: f.repo, parent: f.parent || '', color: f.color || '', ...(f.host ? { host: f.host } : {}) }));
+      const p = await actMaking(form, '/api/projects', { name: f.name, repo: f.repo, parent: f.parent || '', color: f.color || '', ...(f.host ? { host: f.host } : {}) });
       if (!p) return;
       learn('projects', p);
       if (f.start && hostAgents(hostOf(p)).includes('claude')) {
@@ -3895,6 +4161,34 @@ document.addEventListener('submit', async e => {
       probeEvents();
       dlg.close();
       go(`#/project/${p.id}`);
+      break;
+    }
+    case 'attach':
+    case 'container': {
+      const err = form.querySelector('[data-error]'), submit = form.querySelector('button.primary'), was = submit.textContent;
+      const busy = text => { submit.disabled = !!text; submit.textContent = text || was; };
+      err.hidden = true;
+      let h;
+      try {
+        if (form.dataset.form === 'attach') {
+          busy('Attaching…');
+          h = await api('POST', '/api/containers', { attach: f.attach, name: f.name.trim() });
+        } else {
+          busy('Creating…');
+          h = await api('POST', '/api/containers', { project: f.project, branch: f.branch.trim(), name: f.name.trim(), image: f.dockerfile ? '' : f.image.trim(), dockerfile: f.dockerfile || '', ports: f.ports, start: f.start, bypass: !!f.bypass, logins: !!f.logins });
+        }
+      } catch (x) {
+        err.textContent = x.message;
+        err.hidden = false;
+        busy('');
+        return;
+      }
+      if (!remoteHost(h.name)) S.hosts = [...(S.hosts || []), h];
+      dlg.close();
+      if (wide.matches && sideHidden) setSideHidden(false);
+      go(wide.matches ? (workHash || '#/projects') : '#/projects');
+      if (form.dataset.form === 'container' && f.start) boxWanted = { host: h.name, hash: location.hash, t: Date.now() };
+      render();
       break;
     }
     case 'host-login': {
@@ -3976,7 +4270,7 @@ function openMenu(x, y, html) {
 // `icon`: what the item makes, drawn as the Explorer draws it (asked for on 2026-12-18: New shell
 // and New session looked alike in a menu): a shell's terminal, an agent's sparkle, a project's
 // folder, a worktree's. A menu with one lines the other items up after it.
-const MENU_ICONS = { shell: PROMPT, agent: SPARKLE, folder: FOLDER_ICON, worktree: WORKTREE_ICON };
+const MENU_ICONS = { shell: PROMPT, agent: SPARKLE, folder: FOLDER_ICON, worktree: WORKTREE_ICON, container: CONTAINER_ICON };
 const menuItem = (act, label, data, key = '', cls = '', icon = '') => `<button type="button" role="menuitem"${cls ? ` class="${cls}"` : ''} data-act="${act}" ${attrs(data)}>${icon ? `<span class="mico ${icon}" aria-hidden="true">${MENU_ICONS[icon]}</span>` : ''}${esc(label)}${key ? `<kbd>${key}</kbd>` : ''}</button>`;
 
 // A project with sub-projects: fold or unfold everything inside it, whichever is left to do.
@@ -3999,6 +4293,7 @@ function projectMenu(pid, x, y) {
     ${item('new-shell', 'New shell here', { project: p.id }, '', '', 'shell')}
     ${item('new-session', 'New session here…', { project: p.id }, '', '', 'agent')}
     ${p.repo && p.branch ? item('new-worktree', 'New worktree…', { pid: p.id }, '', '', 'worktree') : ''}
+    ${S.docker && !p.host && folderOf(p).path ? item('new-container', 'New container…', { pid: p.id }, '', '', 'container') : ''}
     ${foldItems(p)}
     <hr>${item('project-settings', 'Settings…', { pid: p.id })}
     ${item('delete-project', 'Delete project…', { pid: p.id }, '', 'danger')}`);
@@ -4294,6 +4589,27 @@ function setConn(on) {
 let evRetry = 0, evWs = null, evProbe = null, evDeadline = 0;
 function unprobe() { clearTimeout(evProbe); evProbe = null; }
 
+// Another computer's sessions and projects can have any shape: what an agent runs there can put
+// itself in its mute's place. Those the page can't draw are left out, and that is said, rather than
+// stop the page for every computer.
+let undrawn = '';
+function takeState(msg, show) {
+  S = msg;
+  try { show(); undrawn = ''; return; } catch (e) {
+    const far = (msg.hosts || []).map(h => h.name);
+    for (const out of [...far.map(n => [n]), ...(far.length > 1 ? [far] : [])]) {
+      S = { ...msg, sessions: msg.sessions.filter(s => !out.includes(s.host)), projects: msg.projects.filter(p => !out.includes(p.host)) };
+      try { show(); } catch { continue; }
+      const names = out.join(', ');
+      if (undrawn !== names) { console.error(e); toast(`What ${names} says of its sessions makes no sense: they are left out`, true); }
+      undrawn = names;
+      return;
+    }
+    S = msg;
+    throw e;
+  }
+}
+
 function connectEvents() {
   const ws = evWs = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/events`);
   ws.onopen = () => { evRetry = 0; setConn(true); };
@@ -4301,17 +4617,19 @@ function connectEvents() {
     unprobe();
     const msg = JSON.parse(e.data);
     if (msg.type !== 'state') return;
-    S = msg;
     skew = msg.now - Date.now() / 1000;
     const first = !loaded;
     loaded = true;
-    adoptPrefs();
-    if (first) routeSide();  // the side panel's view, now that the server says which it was
-    adoptFull();
-    adoptSeen();
-    adoptFolds();
-    loadPlugins();
-    render();
+    takeState(msg, () => {
+      adoptPrefs();
+      if (first) routeSide();  // the side panel's view, now that the server says which it was
+      adoptFull();
+      adoptSeen();
+      adoptFolds();
+      loadPlugins();
+      render();
+    });
+    openWanted();
   };
   ws.onclose = () => {
     if (evWs !== ws) return;

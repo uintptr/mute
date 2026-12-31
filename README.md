@@ -10,6 +10,7 @@ An IDE for LLM sessions. mute runs many Claude Code and opencode sessions at onc
 - **Projects follow their pull request**: its status, its checks, the branch's latest build. A change can wake the agent.
 - **Sessions last.** They are real terminals, and they outlive the browser, the server and a reboot, with Claude and opencode back in their conversations.
 - **Other computers**, over SSH, in the same page. Nothing to install there.
+- **Containers**: a new Linux in docker, one click away, that works as another computer does: shells, folders, Claude and opencode, away from your files and keys. It can start with a clone of a project's repo.
 - **A bell** for notes from agents, CI and ntfy. What you leave unread goes to your phone.
 
 ![A session asks to run its tests; Allow in the Inbox; the agent carries on in its project's page and finishes](docs/demo.gif)

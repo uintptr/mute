@@ -301,6 +301,57 @@ deb = "deb"                    # name = ssh host
 
 Computers added from the page are kept in `state/hosts.json`. Two mutes (a test one, say) must not share a computer's folder: give one of them another `dir`.
 
+## Containers
+
+A container of this computer's docker works as another computer does, without a second machine: the box with a + in the Explorer's bar, beside Add a computer, makes one. A few seconds later it is in the Explorer, "Projects @ name", with a box beside its dot, and its shell is on screen: make folders, start `claude` or `opencode`, make projects. What an agent installs, runs or breaks there is only there. It needs `docker` on this computer (or something that answers as it does), and an image with a shell; Debian, Ubuntu and Alpine all do. Nothing has to be in the image: no SSH server, no agent, no Python.
+
+**New container…** (also in this computer's menu, the jump list and Add a computer):
+- **Name**: `box` unless you say otherwise.
+- **Start with**: a shell, Claude, opencode, or nothing.
+- **Image**: Microsoft's Debian for development (git, curl, sudo…) unless you name another. Docker downloads one that isn't here.
+- **Ports**: what it serves, opened on this computer only (`127.0.0.1`). `3000`, or `8080:80` for its port 80 on 8080 here.
+- **A copy of a project's repo in it**: none, or one of your projects (below).
+- **Let Claude work there without asking** (`--permission-mode bypassPermissions`): what a container is good for, since what it can break is in it.
+- **Give it opencode's API keys**: the ones opencode has here, by provider. Without it, log in there (`opencode auth login`). A login made in a browser is never copied: it renews itself, and two computers with the same one would log each other out.
+
+Its heading's menu has **New shell**, **New session…**, **New project…**, and **Shell as root**, to install packages (`apt install …`). New project and New session offer to make a folder that isn't there. **Stop** ends its sessions and **Start** brings them back, as after a restart of a computer: shells in their folders, Claude and opencode in their conversations. Its files and packages stay until **Delete container…**, which takes them all. A container that ran when this computer restarted starts again by itself.
+
+**What it gets**: your Claude settings and preferences, as other computers do; Claude's login token (`~/.config/mute/claude-token`, see above); your name and email for git's commits. Claude and opencode are not downloaded for each: one copy, this computer's own when the system is the same, serves them all, and follows it as it updates. (opencode is only there when this computer's runs in it: not on Alpine, nor on a Mac.)
+
+**What it doesn't**: anything of this computer's disk but those two programs, read-only. Not your home folder, your SSH keys and agent, or docker.
+
+### With a copy of a project's repo
+
+Pick a project in **New container…**, or start from the project's page or menu: the container then has a clone of its own of the project's repo, at the same path as here, and a project for it. You see its files and changes in mute, and its commits come to your repo when you bring them over. The project's folder must be in a git repo, with a commit.
+- **Branch**: what the clone is on. Empty, the branch your folder is on; one of yours or of origin's; or a new name, for a new branch from origin's default one. It starts from what is committed: your uncommitted changes stay with you, but for what `.worktreeinclude` lists (up to 100 MB each), as for a new worktree.
+- **Made from**: when the project has a `Dockerfile` (or `Containerfile`, or `.devcontainer/Dockerfile`), the container can be made from that instead of an image.
+
+The clone has origin's branches as you last fetched them, and the tags. Your other local branches don't go along, nor what git-lfs or submodules keep elsewhere. Git is installed in the image when it is missing.
+
+**Bring commits over** (its project's page, its heading's menu, the jump list) fetches what was committed there into your repo. Each branch arrives under its name when that is new here. When you already have a branch of that name, it is left alone and the commits arrive on `<branch>-<container>`, such as `main-shop`; the exception is the branch the container was made on, which moves on if it isn't checked out anywhere and only gains commits. Nothing is checked out or merged: look at the branch, then merge or push it as any other. You can do it as often as you like. **Delete container…** says first what only it has: commits that aren't here yet, files not committed, stashes, commits on no branch, and the other folders you made projects or sessions in. Bringing commits over takes branches only, so give what you want to keep one.
+
+So an agent commits there, and you push from here. It can `git fetch` only what needs no login: for newer commits of a private repo, make a new container.
+
+### Three things to know
+
+- It has the network, so an agent there can send out what it can read: its files, Claude's token, and opencode's keys if you gave them.
+- What you bring over is an agent's work, like any other's branch: once you check it out, its scripts, its `Makefile`, its git hooks if your repo uses some from the tree, and its `.claude/settings.json` are yours to run. Bringing it over runs nothing.
+- From a container, mute's page could open a shell here, so mute refuses requests that come from one it made. Where it can't tell (on a Mac, through a reverse proxy) or doesn't refuse (one you attached to), its heading says that it can open shells here: start mute with `--token-file` to close that.
+
+### One that runs already
+
+**Attach to a container…** (this computer's heading, the jump list, Add a computer) is for one that runs already, however it was made. mute copies itself into `~/.mute-remote` in it and works as that container's own user, on whatever is in it; it never starts, stops or deletes it, and Remove from mute deletes that folder. Claude is downloaded there; opencode is up to the container.
+
+`[containers]` in the config; every key is optional:
+
+```toml
+[containers]
+image = "mcr.microsoft.com/devcontainers/base:debian"  # what New container… offers first
+claude_args = ""               # added to `claude` in them (default: [remote] claude_args)
+run_args = ["--memory=8g"]     # more options for `docker run`
+docker = "docker"              # the program
+```
+
 ## How it knows what an agent is doing
 
 - **Claude Code** reports through hooks: every event is posted to mute by `bin/mute-hook`. The hooks are loaded only in mute sessions, with `claude --settings state/claude-hooks.json`. Mute adds that flag when it starts Claude itself. When you type `claude` in a mute shell yourself (your alias included), a `claude` function exported into that shell adds it. Nothing is installed globally, and `claude` outside mute is unchanged.
