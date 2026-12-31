@@ -377,7 +377,7 @@ The other keys are the plugin's own. A plugin that fails to load is left out: mu
 | Plugin | |
 |---|---|
 | `vms` | a Google Cloud project's VMs, with their graphs and what they cost, and those a program of yours adds: [plugins/vms/README.md](../plugins/vms/README.md) |
-| `slack` | what `slackntfy --monitor` shows: every Slack conversation, live, with threads; it never posts, and Mark read marks conversations read in Slack: [plugins/slack/README.md](../plugins/slack/README.md) |
+| `slack` | what `slackntfy --monitor` shows: every Slack conversation, live, with threads; it never posts, and a conversation opened, or Mark read, is marked read in Slack: [plugins/slack/README.md](../plugins/slack/README.md) |
 
 ### Writing one
 

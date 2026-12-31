@@ -236,8 +236,9 @@ class Feed:
 
     async def mark(self, request: web.Request) -> web.Response:
         """Marks one conversation ({"cid"}) or all of them ({"all": true}) read in Slack, up to the
-        newest message the page has shown: `seq` is the newest it had, so what came after stays
-        unread. The feed only ever moves a read marker forward."""
+        newest message the page has shown, and their threads up to the newest reply it has shown:
+        `seq` is the newest it had, so what came after stays unread. The feed only ever moves a
+        read marker forward."""
         try:
             body = await request.json()
             seq = int(body.get("seq") or 0)
@@ -247,16 +248,24 @@ class Feed:
         if not (body.get("all") is True or cid.isalnum()):
             raise web.HTTPBadRequest(text="Give cid, or all: true")
         newest: dict[str, dict[str, Any]] = {}
+        replies: dict[str, dict[str, dict[str, Any]]] = {}  # cid -> a thread's parent -> its newest reply
         for m in self.messages:
-            if m["seq"] <= seq and (not cid or m["cid"] == cid) and m["t"] > newest.get(m["cid"], {}).get("t", 0):
+            if m["seq"] > seq or (cid and m["cid"] != cid):
+                continue
+            if m["t"] > newest.get(m["cid"], {}).get("t", 0):
                 newest[m["cid"]] = m
-        items = [{"cid": c, "ts": m["ts"]} for c, m in newest.items()]
+            if m.get("thread"):
+                threads = replies.setdefault(m["cid"], {})
+                if m["t"] > threads.get(m["thread"], {}).get("t", 0):
+                    threads[m["thread"]] = m
+        items = [{"cid": c, "ts": m["ts"], "threads": {parent: r["ts"] for parent, r in replies.get(c, {}).items()}}
+                 for c, m in newest.items()]
         if not items:
-            return web.json_response({"marked": 0, "already": 0, "unknown": 0, "failed": []})
+            return web.json_response({"marked": 0, "threads": 0, "already": 0, "unknown": 0, "failed": []})
         reply = await self.ask({"op": "mark", "items": items}, MARK_WAIT, "take the read markers")
-        out = {k: reply.get(k) for k in ("marked", "already", "unknown", "failed")}
-        self.log.info("slack: mark read in Slack, %s: %s marked, %s already read, %s left alone%s",
-                      cid or "every conversation", out["marked"], out["already"], out["unknown"],
+        out = {k: reply.get(k) for k in ("marked", "threads", "already", "unknown", "failed")}
+        self.log.info("slack: mark read in Slack, %s: %s marked, %s already read, %s left alone, %s threads marked%s",
+                      cid or "every conversation", out["marked"], out["already"], out["unknown"], out["threads"],
                       f", failed: {'; '.join(out['failed'])}" if out["failed"] else "")
         return web.json_response(out)
 

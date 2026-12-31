@@ -3,8 +3,8 @@
    feed (plugin.py). Each snapshot says how many messages the server holds (its `seq`); the
    page fetches the ones it does not have yet, whether or not the Slack view is on screen,
    so the activity bar can count what is new. What counts as new (not seen yet, in any browser)
-   is kept by mute's server (mute.pref). The one thing it changes in Slack is how far you have read, and only
-   when Mark read is pressed (markRead): it never posts. */
+   is kept by mute's server (mute.pref). The one thing it changes in Slack is how far you have read,
+   when a conversation is opened (readInSlack) or Mark read is pressed (markRead): it never posts. */
 (() => {
   const { api, esc, go, render, age, nowS } = mute;
   const NAME = 'slack';
@@ -17,6 +17,8 @@
   const threads = new Map();   // thread key (cid:ts) -> { state: 'loading' | 'ok' | 'error', msgs, error, at }
   const opened = new Map();    // the message a thread was opened under (cid:ts) -> its thread key
   const marking = new Set();   // what is being marked read in Slack: a cid, or 'all'
+  const told = new Map();      // epoch/cid -> the newest message (its seq) Slack was told is read, by opening it here
+  let toldError = '';          // what Slack said when it refused that, so it is shown once
 
   // What has been seen: everything up to `floor`, and each conversation up to conv[cid]. mute's
   // server keeps it, the same in every browser (asked for on 2026-12-19: it was this browser's,
@@ -87,6 +89,30 @@
     }
   }
 
+  // A conversation open here is read in Slack too, its thread replies included, as opening it in
+  // the Slack app does (asked for on 2026-12-31; not the whole feed: a glance at it would clear
+  // everything, so it has Mark all read). Only while somebody is there: the window has the focus
+  // and the newest message is in view. Otherwise a page left open on a second screen would mark
+  // read a message nobody saw, and its push to the phone would be dropped.
+  async function readInSlack() {
+    const cid = mute.route.name === NAME && mute.route.id !== 'all' ? mute.route.id : '';
+    if (!cid || !F.loaded || mute.config(NAME).state !== 'live') return;
+    if (document.hidden || !document.hasFocus() || !lastView || !atBottom) return;
+    const key = `${F.epoch}/${cid}`;
+    const seq = F.msgs.reduce((n, m) => (m.cid === cid ? Math.max(n, m.seq) : n), 0);
+    if (seq <= (told.get(key) || 0)) return;
+    told.set(key, seq);  // a refusal is not asked again until there is something newer: Mark read does
+    let error = '';
+    try {
+      error = (await api('POST', `/api/plugins/${NAME}/mark`, { cid, seq })).failed?.[0] || '';
+    } catch (e) {
+      error = e.message;
+    }
+    if (error && error !== toldError) mute.toast(`Not marked read in Slack: ${error}`, true);
+    toldError = error;
+  }
+  window.addEventListener('focus', () => readInSlack());
+
   // Mark read: Slack's own read marker moves up to the newest message this page shows (the
   // server only moves it forward, and leaves alone a conversation whose marker Slack does not
   // give), and this browser's new marks go too.
@@ -120,10 +146,11 @@
     const them = k => (k === 1 ? 'it was' : 'they were');
     const parts = [];
     if (!all) {
-      parts.push(r.marked ? 'Marked read in Slack' : r.already ? 'Already read in Slack'
+      parts.push(r.marked || r.threads ? 'Marked read in Slack' : r.already ? 'Already read in Slack'
         : r.unknown ? 'Left as it was: Slack did not say how far it was read' : r.failed?.length ? '' : 'Nothing to mark');
     } else {
-      if (r.marked) parts.push(`Marked ${r.marked} conversation${r.marked === 1 ? '' : 's'} read in Slack`);
+      const moved = [[r.marked, 'conversation'], [r.threads, 'thread']].filter(([n]) => n).map(([n, what]) => `${n} ${what}${n === 1 ? '' : 's'}`);
+      if (moved.length) parts.push(`Marked ${moved.join(' and ')} read in Slack`);
       if (r.already) parts.push(`${r.already} already read`);
       if (r.unknown) parts.push(`${r.unknown} left as ${them(r.unknown)}: Slack did not say how far ${them(r.unknown)} read`);
     }
@@ -322,7 +349,7 @@
     return `<nav class="rail slack-side" aria-label="Slack">
       <div class="sidehead"><span>Slack</span><span class="spacer"></span>${stateChip()}</div>
       ${banner(true)}${convList(sel)}
-      ${F.me.user ? `<div class="hint">${esc(F.me.user)} on ${esc(F.me.team)} · from slackntfy. It never posts; Mark read moves only how far you have read in Slack.</div>` : ''}</nav>`;
+      ${F.me.user ? `<div class="hint">${esc(F.me.user)} on ${esc(F.me.team)} · from slackntfy. It never posts; opening a conversation, or Mark read, moves how far you have read in Slack.</div>` : ''}</nav>`;
   }
 
   function view(id) {
@@ -366,7 +393,9 @@
   let atBottom = true, lastView = '', lastCount = 0;
   document.addEventListener('scroll', e => {
     const el = e.target;
-    if (el?.classList?.contains('slack') && el.classList.contains('feed')) atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (!el?.classList?.contains('slack') || !el.classList.contains('feed')) return;
+    atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    if (atBottom) readInSlack();
   }, true);
   // After the route change's own scroll to the top (app.js), so this comes last.
   function stick() {
@@ -419,6 +448,6 @@
         if (el) el.scrollTop = el.scrollHeight - fromBottom;
       },
     },
-    afterRender: () => { want(); markSeen(); setTimeout(stick, 0); },
+    afterRender: () => { want(); markSeen(); setTimeout(() => { stick(); readInSlack(); }, 0); },
   });
 })();

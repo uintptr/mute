@@ -10,6 +10,11 @@ Read markers, for Mark read: #sensor-dev was never read, the DM with Alice was r
 before its messages, #ops was read far into the future (so it must never be marked, or it
 would go back), and the group DM has no marker at all (so it must be left alone). Each
 conversations.mark is a JSON line in the file `[fake] marks` names.
+
+Threads have markers of their own: #sensor-dev's "Does anyone know why" was read up to before its
+replies, and ten threads of a channel the feed does not show, busy at every moment, keep it on the
+second page of the threads Slack lists; yesterday's thread was read far into the future. No other thread is
+followed. Each subscriptions.thread.mark is a line there too, with its "thread".
 """
 from __future__ import annotations
 
@@ -115,6 +120,22 @@ class Slack:
             if MARKS_LOG:
                 with open(MARKS_LOG, "a") as f:
                     f.write(json.dumps({"cid": params["channel"], "ts": params["ts"]}) + "\n")
+            return {"ok": True}
+        if method == "subscriptions.thread.getView":  # ten at a time, whatever the limit, as Slack does
+            roots = [{"channel": c, "thread_ts": t, "ts": t, "last_read": read, "subscribed": True,
+                      "latest_reply": max(m["ts"] for m in HISTORY if m.get("thread_ts") == t)}
+                     for (c, t), read in THREADS.items()]
+            roots += [{"channel": "C0BUSY0001", "thread_ts": f"{n}.000000", "ts": f"{n}.000000", "last_read": f"{n}.000000",
+                       "subscribed": True, "latest_reply": f"{time.time() + n:.6f}"} for n in range(1, 11)]
+            before = ts_float(params.get("current_ts", "")) or float("inf")
+            roots = sorted((r for r in roots if ts_float(r["latest_reply"]) < before), key=lambda r: -ts_float(r["latest_reply"]))
+            return {"ok": True, "has_more": len(roots) > 10, "threads": [{"root_msg": r} for r in roots[:10]]}
+        if method == "subscriptions.thread.mark":
+            key = (params["channel"], params["thread_ts"])
+            THREADS[key] = params["ts"]
+            if MARKS_LOG:
+                with open(MARKS_LOG, "a") as f:
+                    f.write(json.dumps({"cid": key[0], "thread": key[1], "ts": params["ts"]}) + "\n")
             return {"ok": True}
         return {"ok": True, "user": "sam", "team": "Fake Team", "user_id": ME, "url": "https://fake.slack.com/"}
 
@@ -226,6 +247,7 @@ def _history() -> list[JSON]:
 
     parent = at(170)
     old_parent = f"{now - 30 * 3600:.6f}"  # older than the window: named through parent()
+    THREADS.update({("C0SENSOR01", parent): at(165), ("C0SENSOR01", old_parent): "9999999999.000000"})
     msgs = [
         {"channel": "C0SENSOR01", "user": "UBOB000001", "ts": at(200), "text": "Morning! The nightly *arm64* build is green again :tada:"},
         {"channel": "C0SENSOR01", "username": "ci", "subtype": "bot_message", "bot_id": "B0CI000001", "ts": at(190),
@@ -252,6 +274,7 @@ MARKS_LOG = ""
 # Slack's read markers (last_read): see the top of this file.
 READ: dict[str, str] = {"C0SENSOR01": "0000000000.000000", "D0ALICE001": f"{time.time() - 70 * 60:.6f}",
                         "C0OPS00001": "9999999999.000000"}
+THREADS: dict[tuple[str, str], str] = {}  # the followed ones, by channel and parent: how far read
 OLD_PARENT_TEXT = "Why does the Windows sensor restart twice on upgrade?"
 
 

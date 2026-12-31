@@ -11,15 +11,19 @@ A reply right under its parent sits behind a bar. A reply whose parent is furthe
 
 Every message has a link to it in Slack (↗, on hover) and a button that copies that link, and a conversation's page has **Open in Slack**.
 
-## Mark read
+## Read here, read in Slack
 
-**Mark read**, on a conversation's page (or ✓✓ on its row in the list, on hover), marks the conversation read in Slack itself, up to its newest message on the page: the Slack app and your phone show it read, and pushes slackntfy still holds for it are dropped. **Mark all read**, on the All conversations feed (or ✓✓ on its row), does it for every conversation. The new marks in mute go with it. A toast says what Slack did.
+Opening a conversation reads it in Slack too, up to its newest message on the page, as opening it in the Slack app does: the Slack app and your phone show it read, and pushes slackntfy still holds for it are dropped. What arrives while it is open is read as it shows. That is only while you are there: a message that comes while the window doesn't have the focus, or while you are scrolled up, stays unread in Slack until you are back on it.
 
-It is the one thing the page changes in Slack: it never posts or reacts. And it is careful about it:
+The All conversations feed reads nothing in Slack by itself, or a glance at it would clear everything. It has **Mark all read** for that.
+
+**Mark read**, on a conversation's page (or ✓✓ on its row in the list, on hover), does the same without opening it, or whatever the window's focus. **Mark all read**, on the All conversations feed (or ✓✓ on its row), does it for every conversation. The new marks in mute go with it. A toast says what Slack did.
+
+How far you have read is the one thing the page changes in Slack: it never posts or reacts. And it is careful about it:
 - it never moves a read marker back. Slack's `conversations.mark` would just as well mark newer messages unread (it is how Slack's own "Mark unread" works), so each conversation's marker is read first, and one already read further in Slack is left as it is ("already read");
 - a conversation whose marker Slack does not give is left as it is too ("left as it was");
 - what arrived after the page last showed it stays unread: the page says how far it had got (`seq`), and nothing newer is marked;
-- thread replies keep Slack's own thread marker, which this does not move: a thread is still unread in Slack's Threads until you open it there.
+- a thread has a marker of its own in Slack. It is moved the same way, up to the newest of its replies on the page, so the thread is read in Slack's Threads too. One you don't follow, or that is not among the 50 you follow with the latest replies, is left as it is.
 
 New messages are counted the same in every browser (mute's server keeps what you have seen):
 - messages that arrived since you last looked are new, marked with a bar on their left;
@@ -55,7 +59,7 @@ uv = ""                                # the uv program (default: found on PATH,
 
 Only the printing changes: each message becomes one JSON line, which mute reads. It runs with `uv run`, because slackntfy needs `requests` and `websocket-client`, which mute's own Python does not have.
 
-Mark read goes the same way: `POST /api/plugins/slack/mark` (`{"cid", "seq"}` or `{"all": true, "seq"}`) picks each conversation's newest message up to `seq`, and the feed takes them to Slack (`client.counts` and `conversations.info` for the markers, then `conversations.mark`), through slackntfy's signed-in session. mute's log has a line for each: what was marked, already read, or left alone.
+What is read goes the same way, when a conversation is opened or Mark read pressed: `POST /api/plugins/slack/mark` (`{"cid", "seq"}` or `{"all": true, "seq"}`) picks each conversation's newest message up to `seq`, and the newest reply of each of its threads. The feed takes them to Slack through slackntfy's signed-in session: `client.counts` and `conversations.info` for the conversations' markers, then `conversations.mark`; `subscriptions.thread.getView` for the threads', then `subscriptions.thread.mark`. These two are what Slack's own web app uses, and not in its public API. mute's log has a line for each: what was marked, already read, or left alone.
 
 Like `slackntfy --monitor`, it pushes nothing, takes no lock and keeps no state. It runs next to the slackntfy daemon and the `--unread` watcher without changing what they do. Your phone still gets its pushes from the daemon, and mute's bell gets them through ntfy as before.
 
@@ -69,4 +73,4 @@ mute's log (`state/mute.log`) has the feed's starts and stops; slackntfy's own l
 
 ## Tests
 
-`tests/fake/slackntfy.py` stands in for slackntfy in the test server (`tests/test-server`): made-up conversations, nothing reaches Slack. Its read markers are set up so Mark read meets each case (never read, behind, read further than the feed, no marker), and it logs each `conversations.mark` in `slack-marks.jsonl` in the test folder. `tests/slack_ui.py` drives the page on it, desktop and phone, drops messages in live, and checks what was marked.
+`tests/fake/slackntfy.py` stands in for slackntfy in the test server (`tests/test-server`): made-up conversations, nothing reaches Slack. Its read markers are set up so Mark read meets each case (never read, behind, read further than the feed, no marker; a thread behind, one read further, one not followed), and it logs each marker moved in `slack-marks.jsonl` in the test folder. `tests/slack_ui.py` drives the page on it, desktop and phone, drops messages in live, and checks what was marked.

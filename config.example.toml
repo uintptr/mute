@@ -64,7 +64,7 @@ plugin = true
 # account = ""          # gcloud account (default: the active one)
 # ssh_keys = ""         # your public keys (default: ~/.ssh/*.pub)
 
-# Slack: what `slackntfy --monitor` shows, live; it never posts (Mark read marks conversations read in Slack). Every setting: plugins/slack/README.md
+# Slack: what `slackntfy --monitor` shows, live; it never posts (a conversation opened, or Mark read, is marked read in Slack). Every setting: plugins/slack/README.md
 # [plugins.slack]
 # slackntfy = "~/.local/bin/slackntfy"
 # since_hours = 8       # the history the feed starts with

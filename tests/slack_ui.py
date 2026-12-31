@@ -78,6 +78,21 @@ def marks():
         return []
 
 
+def marked(n, want):
+    """Waits for the marks after the first n to be `want`, and gives them."""
+    for _ in range(50):
+        if len(marks()) >= n + len(want):
+            break
+        time.sleep(0.1)
+    time.sleep(0.3)  # one too many would come right after
+    return marks()[n:]
+
+
+def focus(page, on):
+    """Whether the browser's window has the focus, which Playwright always says it has."""
+    page.evaluate("on => { document.hasFocus = () => on; if (on) window.dispatchEvent(new Event('focus')); }", on)
+
+
 def post(path, body):
     req = urllib.request.Request(U + path, method="POST", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req) as r:
@@ -192,7 +207,9 @@ with sync_playwright() as pw:
     # threads
     page.locator(".slreplies", has_text="2 replies").click()
     page.wait_for_selector(".slthread .slmsg", timeout=5000)
-    check("the thread opens under the parent, with its 3 messages", page.locator(".slthread .slmsg").count() == 3)
+    parent = next(m["ts"] for m in msgs if m["replies"] == 2)
+    n = 1 + sum(m["thread"] == parent for m in msgs)  # more than 3 when this runs again on the same server
+    check(f"the thread opens under the parent, with its {n} messages", n >= 3 and page.locator(".slthread .slmsg").count() == n, page.locator(".slthread .slmsg").count())
     page.screenshot(path=f"{OUT}/desk-thread.png")
     page.locator(".slthread .slthead button").click()
     page.wait_for_timeout(200)
@@ -237,13 +254,34 @@ with sync_playwright() as pw:
     check("a live message in the open conversation shows in it", page.locator(".slfeed > .slmsg").count() == ops + 1)
     page.wait_for_timeout(500)
     check("and is not new: it is on screen", "fresh" not in page.locator(".slack-side .slrow", has_text="ops").get_attribute("class"))
+    # Opening a conversation reads it in Slack too (the fake logs each marker it moves)
+    n0 = len(marks())
     row.click()
     page.wait_for_function("location.hash === '#/slack/D0ALICE001'", timeout=3000)
-    page.wait_for_timeout(500)
-    check("opening the DM: new marks stay on its messages", page.locator(".slfeed > .slmsg.new").count() == 1)
+    got = marked(n0, [1])
+    check("opening the DM reads it in Slack, up to its newest message", got == [{"cid": "D0ALICE001", "ts": newest("D0ALICE001")}], got)
+    check("without a word", "in Slack" not in page.inner_text("#toast"), page.inner_text("#toast"))
+    check("new marks stay on its messages", page.locator(".slfeed > .slmsg.new").count() == 1)
     check("but the badge goes", badge(page, '#activity [data-side="slack"] [data-badge]') == "")
+    n0 = len(marks())
+    drop(cid="D0ALICE001", user="UALICE0001", text=f"While you look ({RUN})")
+    arrived(f"While you look ({RUN})")
+    got = marked(n0, [1])
+    check("so is what comes while it is on screen", got == [{"cid": "D0ALICE001", "ts": newest("D0ALICE001")}], got)
+    focus(page, False)
+    n0 = len(marks())
+    drop(cid="D0ALICE001", user="UALICE0001", text=f"While you are away ({RUN})")
+    page.wait_for_selector(f".slfeed .slmsg >> text=While you are away ({RUN})", timeout=8000)
+    page.wait_for_timeout(1000)
+    check("but not while the window has no focus: nobody saw it", marks()[n0:] == [], marks()[n0:])
+    focus(page, True)
+    got = marked(n0, [1])
+    check("until it has it again", got == [{"cid": "D0ALICE001", "ts": newest("D0ALICE001")}], got)
 
-    # Mark read, in Slack (the fake logs each conversations.mark it takes)
+    # Mark read: the button, on a message Slack was not told of
+    focus(page, False)
+    drop(cid="D0ALICE001", user="UALICE0001", text=f"Mark me ({RUN})")
+    page.wait_for_selector(f".slfeed .slmsg >> text=Mark me ({RUN})", timeout=8000)
     n0 = len(marks())
     page.locator('.pagehead [data-act="slack-mark"]').click()
     page.wait_for_function("document.querySelector('#toast').textContent.includes('in Slack')", timeout=8000)
@@ -254,22 +292,68 @@ with sync_playwright() as pw:
     page.locator('.pagehead [data-act="slack-mark"]').click()
     page.wait_for_function("document.querySelector('#toast').textContent.includes('Already read')", timeout=8000)
     check("again: already read, and nothing asked of Slack", len(marks()) == n0 + 1)
-    # Only up to what the page had: a message after its seq stays unread.
+    focus(page, True)
+    # Only up to what the page had: a message after its seq stays unread, and so does a reply in a
+    # thread, which has a marker of its own in Slack.
+    drop(cid="C0SENSOR01", user="UBOB000001", thread_ts=parent, text=f"A reply seen ({RUN}).")
+    reply = arrived(f"A reply seen ({RUN}).")
     drop(cid="C0SENSOR01", user="UBOB000001", text=f"Seen by the page ({RUN}).")
     a = arrived(f"Seen by the page ({RUN}).")
+    drop(cid="C0SENSOR01", user="UBOB000001", thread_ts=parent, text=f"A reply after ({RUN}).")
+    late = arrived(f"A reply after ({RUN}).")
     drop(cid="C0SENSOR01", user="UBOB000001", text=f"After the page ({RUN}).")
     b = arrived(f"After the page ({RUN}).")
+    n0 = len(marks())
     r = post("/api/plugins/slack/mark", {"cid": "C0SENSOR01", "seq": a["seq"]})
-    check("a message newer than what the page had shown stays unread", r["marked"] == 1 and marks()[-1] == {"cid": "C0SENSOR01", "ts": a["ts"]}, (r, marks()[-1:]))
+    check("a message newer than what the page had shown stays unread", r["marked"] == 1 and marks()[n0:n0 + 1] == [{"cid": "C0SENSOR01", "ts": a["ts"]}], (r, marks()[n0:]))
+    check("its thread is read up to the last reply shown, though ten busier ones come first",
+          r["threads"] == 1 and marks()[n0 + 1:] == [{"cid": "C0SENSOR01", "thread": parent, "ts": reply["ts"]}], (r, marks()[n0 + 1:]))
+    n0 = len(marks())
     r = post("/api/plugins/slack/mark", {"cid": "C0SENSOR01", "seq": b["seq"]})
-    check("and is marked once the page has it", r["marked"] == 1 and marks()[-1] == {"cid": "C0SENSOR01", "ts": b["ts"]}, (r, marks()[-1:]))
+    check("and both are marked once the page has them", marks()[n0:] == [{"cid": "C0SENSOR01", "ts": b["ts"]}, {"cid": "C0SENSOR01", "thread": parent, "ts": late["ts"]}], (r, marks()[n0:]))
+    n0 = len(marks())
+    r = post("/api/plugins/slack/mark", {"cid": "C0SENSOR01", "seq": b["seq"]})
+    check("again: nothing asked of Slack", marks()[n0:] == [] and r["already"] == 1 and r["threads"] == 0 and r["failed"] == [], r)
+    drop(cid="D0ALICE001", user="UALICE0001", thread_ts=next(m["ts"] for m in held() if m["cid"] == "D0ALICE001"), text=f"Not followed ({RUN})")
+    c = arrived(f"Not followed ({RUN})")
+    r = post("/api/plugins/slack/mark", {"cid": "D0ALICE001", "seq": c["seq"]})
+    check("a thread you do not follow is left alone", r["threads"] == 0 and r["failed"] == [] and not any(m.get("thread") and m["cid"] == "D0ALICE001" for m in marks()), r)
+
+    # Scrolled up, what arrives below is out of sight: not read until it is scrolled to.
+    page.set_viewport_size({"width": 1500, "height": 420})
+    page.goto(U + "/#/slack/C0SENSOR01")
+    page.wait_for_selector(".slfeed > .slmsg", timeout=5000)
+    page.wait_for_timeout(600)
+    scroll = lambda to: page.evaluate("to => { const el = document.querySelector('#view .page.slack.feed'); el.scrollTop = to < 0 ? el.scrollHeight : to; }", to)
+    scroll(0)
+    page.wait_for_timeout(300)
+    n0 = len(marks())
+    drop(cid="C0SENSOR01", user="UBOB000001", text=f"Below the fold ({RUN})")
+    page.wait_for_selector(f".slfeed .slmsg >> text=Below the fold ({RUN})", state="attached", timeout=8000)
+    page.wait_for_timeout(1000)
+    check("scrolled up: what arrives below is not read in Slack", marks()[n0:] == [], marks()[n0:])
+    scroll(-1)
+    got = marked(n0, [1])
+    check("until it is scrolled to", got == [{"cid": "C0SENSOR01", "ts": newest("C0SENSOR01")}], got)
+    page.set_viewport_size({"width": 1500, "height": 900})
+
+    # Slack refuses: said once, not at each message.
+    page.route("**/api/plugins/slack/mark", lambda r: r.fulfill(status=502, body="Slack did not take the read markers: 502"))
+    page.evaluate("() => { window.toasts = 0; new MutationObserver(() => { if (document.querySelector('#toast').textContent.includes('Not marked read')) window.toasts++; }).observe(document.querySelector('#toast'), { childList: true, characterData: true, subtree: true }); }")
+    for n in (1, 2):
+        drop(cid="C0SENSOR01", user="UBOB000001", text=f"Refused {n} ({RUN})")
+        page.wait_for_selector(f".slfeed .slmsg >> text=Refused {n} ({RUN})", timeout=8000)
+        page.wait_for_timeout(700)
+    check("Slack refusing is said, once", page.evaluate("window.toasts") == 1 and "Not marked read in Slack" in page.inner_text("#toast"),
+          (page.evaluate("window.toasts"), page.inner_text("#toast")))
+    page.unroute("**/api/plugins/slack/mark")
     # The row's button, on hover
     page.goto(U + "/#/slack/C0OPS00001")
     page.wait_for_selector(".slfeed > .slmsg", timeout=5000)
     drop(cid="D0ALICE001", user="UALICE0001", text=f"One more thing ({RUN})")
     arrived(f"One more thing ({RUN})")
     item = page.locator(".slack-side .slitem", has_text="Alice Doe")
-    page.wait_for_function("() => [...document.querySelectorAll('.slack-side .slrow.fresh .nm')].some(e => e.textContent === 'Alice Doe')", timeout=8000)
+    page.wait_for_selector(f".slack-side .slrow.fresh .gist >> text=One more thing ({RUN})", timeout=8000)
     check("a row's Mark read is out of sight until hovered", not item.locator(".slmark").is_visible())
     item.hover()
     check("and shows on hover", item.locator(".slmark").is_visible())
@@ -283,18 +367,24 @@ with sync_playwright() as pw:
     page.goto(U + "/#/slack")
     page.wait_for_selector(".slfeed > .slmsg", timeout=5000)
     drop(cid="G0GROUP001", user="UBOB000001", text=f"Group news ({RUN})")
+    drop(cid="C0SENSOR01", user="UBOB000001", thread_ts=parent, text=f"Thread news ({RUN})")
+    news = arrived(f"Thread news ({RUN})")
     drop(cid="C0SENSOR01", user="UCAROL0001", text=f"Channel news ({RUN})")
     arrived(f"Group news ({RUN})")
     arrived(f"Channel news ({RUN})")
     page.wait_for_selector(f".slfeed .slmsg >> text=Channel news ({RUN})", timeout=8000)
     n2 = len(marks())
+    page.wait_for_timeout(1000)
+    check("the whole feed on screen reads nothing in Slack by itself", marks()[n2:] == [], marks()[n2:])
     page.locator('.pagehead [data-act="slack-mark"]').click()
     page.wait_for_function("document.querySelector('#toast').textContent.includes('conversation')", timeout=15000)
     toast = page.inner_text("#toast")
-    check("Mark all read: what is behind in Slack is marked", marks()[n2:] == [{"cid": "C0SENSOR01", "ts": newest("C0SENSOR01")}], marks()[n2:])
-    check("one already read further in Slack is never moved back", all(m["cid"] != "C0OPS00001" for m in marks()))
+    behind = [m for m in marks()[n2:] if m["cid"] == "C0SENSOR01"]
+    check("Mark all read: what is behind in Slack is marked, threads too", behind == [{"cid": "C0SENSOR01", "ts": newest("C0SENSOR01")},
+          {"cid": "C0SENSOR01", "thread": parent, "ts": news["ts"]}] and len(marks()) == n2 + 2, marks()[n2:])
+    check("one already read further in Slack is never moved back, nor a thread", all(m["cid"] != "C0OPS00001" and m.get("thread", parent) == parent for m in marks()))
     check("one whose marker Slack does not give is left alone", all(m["cid"] != "G0GROUP001" for m in marks()))
-    check("and the toast says all three", "Marked 1 conversation read in Slack" in toast and "already read" in toast and "1 left as it was" in toast, toast)
+    check("and the toast says all three", "Marked 1 conversation and 1 thread read in Slack" in toast and "already read" in toast and "1 left as it was" in toast, toast)
     check("this browser's new marks and the badge go too", page.locator(".slfeed .slmsg.new").count() == 0
           and badge(page, '#activity [data-side="slack"] [data-badge]') == "" and page.locator(".slack-side .slrow.fresh").count() == 0)
     page.keyboard.press("Escape")

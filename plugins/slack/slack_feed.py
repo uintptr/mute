@@ -18,11 +18,12 @@ stdout, one JSON object a line:
   {"type": "message", "cid", "ts", "t", "thread", "replies", "where", "kind", "who", "uid",
    "me", "bot", "text", "files", "ping", "url", "parent"}
   {"type": "thread", "id", "messages": [...]} or {"type": "thread", "id", "error"}
-  {"type": "marked", "id", "marked", "already", "unknown", "failed": [...]} or {"type": "marked", "id", "error"}
+  {"type": "marked", "id", "marked", "threads", "already", "unknown", "failed": [...]} or {"type": "marked", "id", "error"}
 
 stdin, one JSON object a line: {"id": n, "op": "thread", "cid": "C…", "ts": "…"} reads that
-thread; {"id": n, "op": "mark", "items": [{"cid", "ts"}, …]} moves Slack's read marker of each
-conversation up to that message (mark_read), the one thing this feed changes in Slack. `text` keeps Slack's links (<url|label>) and its &amp; &lt; &gt; entities, with
+thread; {"id": n, "op": "mark", "items": [{"cid", "ts", "threads": {parent's ts: ts}}, …]} moves
+Slack's read marker of each conversation up to that message, and of each of these threads up to
+that reply (mark_read), the one thing this feed changes in Slack. `text` keeps Slack's links (<url|label>) and its &amp; &lt; &gt; entities, with
 @people, #channels and :emoji: resolved, so the page can make the links clickable.
 """
 from __future__ import annotations
@@ -37,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 OUT = threading.Lock()
+THREAD_PAGES = 5  # of the threads the user follows, ten each, to look for the ones being marked
 
 
 def emit(obj: dict[str, Any]) -> None:
@@ -194,8 +196,8 @@ def mark_read(st: Any, slack: Any, items: list[dict[str, Any]]) -> dict[str, Any
     conversations.mark would just as well mark newer messages unread (it is how Slack's own
     "mark unread" works). So each marker is read first, the way slackntfy's ReadState reads it
     (client.counts for the sidebar's conversations, conversations.info for the rest), and a
-    marker that cannot be read leaves its conversation alone. Thread replies keep Slack's own
-    per-thread marker, which this does not touch."""
+    marker that cannot be read leaves its conversation alone. A thread has a marker of its own,
+    which its conversation's does not move: mark_threads."""
     marks: dict[str, float] = {}
     try:
         counts = slack.call("client.counts")
@@ -230,7 +232,59 @@ def mark_read(st: Any, slack: Any, items: list[dict[str, Any]]) -> dict[str, Any
                 failed.append(f"{cid}: {e}"[:200])
     if done:
         st.LOG.info("marked read in Slack: %s", ", ".join(done))
-    return {"marked": len(done), "already": already, "unknown": unknown, "failed": failed}
+    threads = mark_threads(st, slack, items, failed)
+    return {"marked": len(done), "threads": threads, "already": already, "unknown": unknown, "failed": failed}
+
+
+def thread_marks(st: Any, slack: Any, want: dict[tuple[str, str], str]) -> dict[tuple[str, str], float]:
+    """How far each wanted thread (cid, its parent's ts) was read in Slack, of those the user
+    follows. Slack lists them by their latest reply, newest first, ten at a time whatever `limit`
+    says; `current_ts` asks for the ones before. It stops at threads quiet since before all of `want`."""
+    marks: dict[tuple[str, str], float] = {}
+    oldest = min(st.ts_float(ts) for ts in want.values())
+    before: dict[str, str] = {}
+    for _ in range(THREAD_PAGES):
+        view = slack.call("subscriptions.thread.getView", limit="50", **before)
+        last = ""
+        for entry in view.get("threads") or []:
+            root = entry.get("root_msg") or {}
+            key = (str(root.get("channel") or ""), str(root.get("thread_ts") or root.get("ts") or ""))
+            if key in want and root.get("last_read"):
+                marks[key] = st.ts_float(str(root["last_read"]))
+            latest = str(root.get("latest_reply") or "")
+            if st.ts_float(latest) and (not last or st.ts_float(latest) < st.ts_float(last)):
+                last = latest
+        if not view.get("has_more") or not last or last == before.get("current_ts") or st.ts_float(last) < oldest or len(marks) == len(want):
+            break
+        before = {"current_ts": last}
+    return marks
+
+
+def mark_threads(st: Any, slack: Any, items: list[dict[str, Any]], failed: list[str]) -> int:
+    """Moves the read marker of each thread in `items` up to the reply given, never back; how many
+    moved. A thread the user does not follow is never unread in Slack's Threads: left alone."""
+    want = {(str(item.get("cid") or ""), str(parent)): str(ts)
+            for item in items for parent, ts in (item.get("threads") or {}).items() if st.ts_float(str(ts))}
+    if not want:
+        return 0
+    try:
+        marks = thread_marks(st, slack, want)
+    except Exception as e:  # noqa: BLE001 - the conversations are marked all the same
+        failed.append(f"threads: {e}"[:200])
+        return 0
+    done = []
+    for (cid, parent), mark in marks.items():
+        ts = want[cid, parent]
+        if mark >= st.ts_float(ts):
+            continue
+        try:
+            slack.call("subscriptions.thread.mark", channel=cid, thread_ts=parent, ts=ts, read="1")
+            done.append(f"{cid}:{parent}")
+        except Exception as e:  # noqa: BLE001
+            failed.append(f"{cid}, a thread: {e}"[:200])
+    if done:
+        st.LOG.info("threads marked read in Slack: %s", ", ".join(done))
+    return len(done)
 
 
 def rich(st: Any, slack: Any, text: str) -> str:
