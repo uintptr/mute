@@ -234,6 +234,26 @@ try:
         call("PATCH", f"/api/sessions/{busy}", {"seen": True})
         ok, got = wait_dots({"top": "", "mid": "hidden", "leaf": "hidden"})
         check("all seen: no dot", ok, got)
+        # A job that repeats (2027-01-02: it kept the dot on for days) is nothing it waits for.
+        job = {"id": "j", "schedule": "13,43 * * * *", "recurring": True, "prompt": "Check the site"}
+
+        def turn(prompt, jobs):
+            call("POST", f"/api/hook/{busy}", {"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+            call("POST", f"/api/hook/{busy}", {"hook_event_name": "Stop", "last_assistant_message": "Up.", "session_crons": jobs, "background_tasks": []})
+
+        turn("wait for the build", [job, {**job, "id": "o", "recurring": False, "prompt": "Built?"}])
+        ok, got = wait_dots({"top": "other", "mid": "hidden", "leaf": "hidden"})
+        check("a one-off wakeup: Kinds shows it waits", ok, got)
+        turn("Built?", [job])
+        ok, got = wait_dots({"top": "amber", "mid": "hidden", "leaf": "hidden"})
+        check("…it came: a turn to review", ok, got)
+        call("PATCH", f"/api/sessions/{busy}", {"seen": True})
+        ok, got = wait_dots({"top": "", "mid": "hidden", "leaf": "hidden"})
+        check("…seen: no dot, with a job that repeats", ok, got)
+        turn("Check the site", [job])
+        page.wait_for_timeout(700)
+        ok, got = wait_dots({"top": "", "mid": "hidden", "leaf": "hidden"})
+        check("…nor after a run of it", ok, got)
         for k in ("top", "mid", "leaf"):  # unfolded again, as the rest of the test expects
             if page.locator(f'{row[k]} .tw[aria-expanded="false"]').count():
                 fold(k)

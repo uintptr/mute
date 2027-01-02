@@ -59,6 +59,44 @@ H({"hook_event_name": "Stop", "last_assistant_message": "Woke up, built", "sessi
 ok &= check("a turn ending without it clears that", bucket="done", pin=None)
 H({"hook_event_name": "Stop", "last_assistant_message": "Dev server started", "session_crons": [], "background_tasks": [{"id": "b1"}]})
 ok &= check("background tasks don't make it waiting", bucket="done", state="done", pin=None)
+
+# Claude's jobs that repeat (2027-01-02): nothing it waits for, and their own turns aren't to review.
+long = "Look at the site. " * 80
+JOBS = [{"id": "j1", "schedule": "13,43 * * * *", "recurring": True, "prompt": "Check the site"},
+        {"id": "j2", "schedule": "15 * * * *", "recurring": True, "prompt": f"{long[:1000]}… [+{len(long) - 1000} chars]"}]
+ONCE = {"id": "o1", "schedule": "0 9 3 1 *", "recurring": False, "prompt": "Is the build done?"}
+
+
+def turn(said, prompt, jobs=JOBS):
+    H({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+    H({"hook_event_name": "Stop", "last_assistant_message": said, "session_crons": jobs, "background_tasks": []})
+
+
+turn("Scheduled", "check the site every half hour")
+ok &= check("a repeating job doesn't make it waiting; the turn that made it is to review", bucket="done", pin=None, seen=False)
+turn("The site is up", "Check the site")
+ok &= check("a run of it leaves that turn to review", bucket="done", seen=False, last_message="The site is up")
+patch({"seen": True})
+turn("The site is up", "Check the site")
+ok &= check("…and once seen, its runs are not to review", bucket="done", seen=True, pin=None)
+turn("Looked", long)
+ok &= check("nor a run whose prompt the hook cuts", bucket="done", seen=True)
+turn("Going well", "how is it going?")
+ok &= check("an answer to you is", bucket="done", seen=False)
+H({"hook_event_name": "UserPromptSubmit", "prompt": "Check the site"})
+patch({"seen": True})
+H({"hook_event_name": "Stop", "last_assistant_message": "Up", "session_crons": JOBS, "background_tasks": []})
+ok &= check("seen while a run was on: stays seen", seen=True)
+H({"hook_event_name": "UserPromptSubmit", "prompt": "Check the site"})
+H({"hook_event_name": "StopFailure", "error": "overloaded"})
+ok &= check("a run that fails needs you", bucket="needs", need="error")
+turn("Building", "build it", [*JOBS, ONCE])
+ok &= check("a one-off wakeup beside them: waiting", bucket="waiting", seen=False)
+turn("Built", "Is the build done?")
+ok &= check("…over once it came, and that turn is to review", bucket="done", pin=None, seen=False)
+patch({"pin": {"bucket": "waiting", "reason": "CI"}, "by": "agent"})
+H({"hook_event_name": "Stop", "last_assistant_message": "Pushed", "session_crons": JOBS, "background_tasks": []})
+ok &= check("what the agent declared stays", bucket="waiting")
 H({"hook_event_name": "UserPromptSubmit", "prompt": "go"})
 H({"hook_event_name": "Interrupt", "source": "user", "reason": "stop", "via": "terminal"})
 ok &= check("interrupt", state="done", seen=True, bucket="done")
