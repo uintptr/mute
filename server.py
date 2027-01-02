@@ -691,8 +691,6 @@ class Session:
         elif self.pin and self.pin.get("by") == "agent" and self.pin.get("reason") == "A scheduled wakeup":
             self.pin["auto"] = True  # set before "auto" was: cleared by a turn without one
         self.seen: bool = meta.get("seen", True)
-        self.schedule: list[str] = meta.get("schedule") or []  # the prompts of its repeating jobs
-        self.scheduled = False  # one of them started this turn
         self.snooze: float = meta.get("snooze", 0)
         self.activity: str = meta.get("activity", "")
         self.last_message: str = meta.get("last_message", "")
@@ -747,7 +745,7 @@ class Session:
     def meta(self) -> dict[str, Any]:
         keys = ("name", "project", "cwd", "created", "order", "color", "full", "agent", "fg_agent", "hooks", "claude_id", "transcript",
                 "state", "since", "need", "pin", "seen", "snooze", "activity", "last_message",
-                "last_prompt", "queued", "todos", "notified", "log", "command", "resume", "schedule")
+                "last_prompt", "queued", "todos", "notified", "log", "command", "resume")
         meta = {k: getattr(self, k) for k in keys}
         meta["size"] = list(self.term.size if self.term else self.size)
         return meta
@@ -1017,10 +1015,8 @@ class Session:
                     self.add_log("agent", "Claude started")
             case "UserPromptSubmit":
                 self.pin = None
+                self.seen = True
                 self.prompt = plain_prompt(str(ev.get("prompt") or ""))
-                self.scheduled = self.on_schedule()
-                if not self.scheduled:  # else nobody was there: an earlier turn is as unseen as it was
-                    self.seen = True
                 self.last_prompt = short(self.prompt, 500)
                 if not self.is_ours(self.prompt):
                     self.sent = ""  # typed in its terminal
@@ -1077,21 +1073,14 @@ class Session:
                 self.subagents = 0
                 # A scheduled wakeup makes it waiting, until a turn ends without one. Background
                 # tasks don't (asked for on 2026-12-17): a dev server or a watch may never end,
-                # and the turn is over all the same. Nor do jobs that repeat (2027-01-02: a check
-                # every half hour kept its project's dot on for days): there is always a next one.
-                # A turn that one of them started isn't to review either, or the dot would be back
-                # at each run: what matters in it, the agent sends (mute-notify).
-                crons = [c for c in ev.get("session_crons") or [] if isinstance(c, dict)]
-                self.schedule = [str(c.get("prompt") or "") for c in crons if c.get("recurring") is True]
-                once = len(crons) > len(self.schedule)
-                if once and not self.pin:
+                # and the turn is over all the same.
+                crons = ev.get("session_crons") or []
+                if crons and not self.pin:
                     self.pin = {"bucket": "waiting", "reason": "A scheduled wakeup", "by": "agent", "auto": True, "since": now()}
-                elif not once and self.pin and self.pin.get("auto"):
+                elif not crons and self.pin and self.pin.get("auto"):
                     self.pin = None
                 self.set_state("done")
-                if not (self.scheduled or self.on_schedule()):
-                    self.seen = False
-                self.scheduled = False
+                self.seen = False
                 first = next((ln for ln in self.last_message.splitlines() if ln.strip()), "Turn finished")
                 self.add_log("agent", first)
                 if self.queued:
@@ -1304,16 +1293,6 @@ class Session:
         """The text, split around the paths of the files given to this session (keep_file), which
         are the odd ones."""
         return re.split(rf"({re.escape(str(STATE / 'files' / self.id))}/[A-Za-z0-9._-]+)", text)
-
-    def on_schedule(self) -> bool:
-        """Whether one of Claude's repeating jobs sent the prompt, rather than somebody. Its hook
-        cuts a job's prompt at 1,000 characters, and then says by how many."""
-        for job in self.schedule:
-            start, cut, _ = job.rpartition("… [+") if CUT_PROMPT.search(job) else (job, "", "")
-            a, b = squash(start), squash(self.prompt)
-            if a and (b.startswith(a) if cut else a == b):
-                return True
-        return False
 
     def is_ours(self, prompt: str) -> bool:
         """Whether a prompt is the last message mute typed: with its files' paths, or [Image #1]."""
@@ -1659,7 +1638,6 @@ class Session:
 # What a turn left with background tasks was pinned with until 2026-12-17; such a pin is dropped
 # when the session is read back.
 OLD_BG_PIN = re.compile(r"\d+ background task\(s\) running")
-CUT_PROMPT = re.compile(r"… \[\+\d+ chars\]\s*$")  # the end of a job's prompt in the Stop hook, when it is long
 
 
 def permission_title(tool: str, inp: dict[str, Any]) -> str:

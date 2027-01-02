@@ -365,7 +365,7 @@ docker = "docker"              # the program
   - output after you typed something means it is working;
   - a quiet terminal means it is your turn;
   - a bell or a terminal notification means it needs you.
-- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a one-off scheduled wakeup counts as waiting too, until a turn ends without one. Background tasks don't: a turn that leaves one running (a dev server, a watch) is finished like any other. Nor do Claude's jobs that repeat (a check every half hour, `/loop 5m`): there is always a next run. What such a run ends with isn't marked to review, so a job doesn't bring the dot back each time; a run that fails or asks something still needs you, and an agent that finds something can tell you with `mute-notify`. You can also choose Waiting on… or Park in a session's right-click menu. It comes back by itself the next time the agent needs you or you send it something.
+- **Waiting on something outside**: an agent runs `mute-state waiting "CI on #482"`. A turn that ends with a scheduled wakeup counts as waiting too, until a turn ends without one: Claude will carry on by itself. So a session with a job that repeats (a check every half hour, `/loop 5m`) stays waiting for as long as it has the job, and its folded project keeps the lilac dot; the row's tooltip says why. Background tasks don't: a turn that leaves one running (a dev server, a watch) is finished like any other. You can also choose Waiting on… or Park in a session's right-click menu. It comes back by itself the next time the agent needs you or you send it something.
 
 ## Answering from the page
 
