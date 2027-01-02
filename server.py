@@ -165,6 +165,16 @@ OSC = re.compile(rb"\x1b\]([0-9]+);([^\x07\x1b]*)(?:\x07|\x1b\\)")
 LOG_KEEP = 200
 
 
+def clean_title(payload: str) -> str:
+    return payload.strip().removeprefix("OC | ")[:256]  # opencode's, before each title
+
+
+def last_title(data: bytes) -> str:
+    """The last title a program gave its terminal in `data`, what it wrote there."""
+    titles = [m.group(2) for m in OSC.finditer(data) if m.group(1) in (b"0", b"2")]
+    return clean_title(titles[-1].decode("utf-8", "replace")) if titles else ""
+
+
 def now() -> float:
     return time.time()
 
@@ -435,7 +445,7 @@ class Term:
         for m in OSC.finditer(buf):
             code, payload = m.group(1), m.group(2).decode("utf-8", "replace")
             if code in (b"0", b"2"):
-                self.s.title = payload.strip().removeprefix("OC | ")[:256]  # opencode's, before each title
+                self.s.title = clean_title(payload)
             elif code == b"9" and not payload.startswith("4;"):  # 9;4 is a progress bar
                 self.s.on_signal(payload)
             elif code == b"777" and payload.startswith("notify;"):
@@ -717,10 +727,12 @@ class Session:
         self.size: tuple[int, int] = tuple(meta.get("size") or (120, 36))  # type: ignore[assignment]
         self.command: str = meta.get("command", "")  # to type once its shell is at its prompt (command_loop)
         self.resume: str = meta.get("resume", "")    # the Claude conversation it is to carry on, until Claude runs
+        # Its terminal's title, which names it when it has no name of its own. Kept through a restart
+        # of mute: a program only sends it again when it changes.
+        self.title: str = meta.get("title", "")
         # Live only.
         self.command_since = now()
         self.tty = ""  # its shell's terminal
-        self.title = ""
         self.fg = ""            # the terminal's foreground program
         self.fg_agent = ""      # fg, if it is a known agent
         self.fg_missing = 0     # scans in a row with the hook-reporting agent gone
@@ -745,7 +757,7 @@ class Session:
     def meta(self) -> dict[str, Any]:
         keys = ("name", "project", "cwd", "created", "order", "color", "full", "agent", "fg_agent", "hooks", "claude_id", "transcript",
                 "state", "since", "need", "pin", "seen", "snooze", "activity", "last_message",
-                "last_prompt", "queued", "todos", "notified", "log", "command", "resume")
+                "last_prompt", "queued", "todos", "notified", "log", "command", "resume", "title")
         meta = {k: getattr(self, k) for k in keys}
         meta["size"] = list(self.term.size if self.term else self.size)
         return meta
@@ -7429,11 +7441,17 @@ async def on_startup(app: web.Application) -> None:
             sock.unlink(missing_ok=True)
             pid_path(sid).unlink(missing_ok=True)
             continue
-        s = Session(sid, metas.get(sid, {}))
+        meta = metas.get(sid, {})
+        s = Session(sid, meta)
         Session.all[sid] = s
         # Its screen as mute left it, then the program drawn again, so a terminal opened now
         # isn't blank until something is typed.
-        s.attach(*take_replay(sid, s.size), redraw=True)
+        replay, sizes = take_replay(sid, s.size)
+        if "title" not in meta and (meta.get("agent") or meta.get("fg_agent")):
+            # A mute from before 2027-01-02 didn't keep titles: every agent without a name of its own
+            # was called by its folder after a restart. (To remove once none is left to update.)
+            s.title = last_title(replay)
+        s.attach(replay, sizes, redraw=True)
     for f in replay_dir().glob("*.bin"):  # sessions gone meanwhile
         f.unlink(missing_ok=True)
     # The ones that died meanwhile (the computer restarted, most often) are brought back below.

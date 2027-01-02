@@ -11,6 +11,8 @@ restarts it while its sessions go on under dtach:
 - the size it ends with is the one it had;
 - what was written at another width is still replayed at that width (`?sizes=1`, as the page asks),
   also when a mute from before kept it, without its sizes: they are read off what Claude drew;
+- a session with no name of its own keeps its terminal's title, which a program sends again only when
+  it changes; one that a mute from before restarted without it gets it back from what was replayed;
 - with `claude`, a real Claude Code (nothing is sent to it) is drawn again too.
 """
 import asyncio
@@ -165,7 +167,9 @@ try:
     shell = call("POST", "/api/sessions", {"name": "shell", "cwd": str(tmp)})["id"]
     probe = call("POST", "/api/sessions", {"name": "probe", "cwd": str(tmp), "command": f"python3 {tmp / 'probe.py'}"})["id"]
     box = call("POST", "/api/sessions", {"name": "box", "cwd": str(tmp), "command": f"python3 {tmp / 'box.py'}"})["id"]
-    sids += [shell, probe, box]
+    titled, lost, plain = (call("POST", "/api/sessions", {"cwd": str(tmp), "command": f"printf '\\033]0;First\\007\\033]2;{t}\\007'; sleep 600"})["id"]
+                           for t in ("✳ UI tweaks", "✳ 2 weeks plan", "Thanks for flying Vim"))
+    sids += [shell, probe, box, titled, lost, plain]
     if real_claude:
         # In the repo, which Claude already trusts (a new folder stops it at its trust prompt).
         claude = call("POST", "/api/sessions", {"name": "claude", "cwd": str(ROOT / "tests"),
@@ -196,6 +200,11 @@ try:
     check("a box drawn at three sizes", said[-3:] == [[133, 45], [56, 38], [150, 40]], said)
     rows = json.loads((state / "sessions.json").read_text())[probe]["size"][1]
 
+    def labels():
+        return {s["id"]: s["label"] for s in call("GET", "/api/state")["sessions"]}
+    want = {titled: "✳ UI tweaks", lost: "✳ 2 weeks plan", plain: "Thanks for flying Vim"}
+    check("without a name, a session has its terminal's title", bool(until(lambda: want.items() <= labels().items())), labels())
+
     stop(proc)
     kept = {sid: (state / "replay" / f"{sid}.bin").read_bytes().partition(b"\n")[2] if (state / "replay" / f"{sid}.bin").is_file() else b""
             for sid in sids}
@@ -205,7 +214,18 @@ try:
           and (state / "replay" / f"{shell}.bin").stat().st_mode & 0o077 == 0)
     old = state / "replay" / f"{box}.bin"
     old.write_bytes(old.read_bytes().partition(b"\n")[2])  # as a mute from before leaves it
+    metas = json.loads((state / "sessions.json").read_text())
+    for sid, agent in ((lost, "claude"), (plain, "")):  # as a mute from before 2027-01-02 leaves them
+        metas[sid].pop("title", None)
+        metas[sid]["agent"] = agent
+    (state / "sessions.json").write_text(json.dumps(metas))
     proc = start()
+
+    got = labels()
+    check("its title is kept through a restart", got[titled] == "✳ UI tweaks", got)
+    check("an agent's lost by a mute from before comes back from its screen", got[lost] == "✳ 2 weeks plan", got)
+    check("…a shell's doesn't: what an old program left there names nothing", got[plain] == tmp.name, got)
+    check("one with a name keeps that", got[shell] == "shell", got)
 
     guessed = [x for x in asyncio.run(parts(box)) if "BOX" in x[2]]
     check("kept without its sizes, they are read off what it drew", [x[:2] for x in guessed][-3:] == [[133, 45], [56, 38], [150, 40]]
